@@ -173,9 +173,7 @@ pub fn identity(proc: &Path, pid: i32) -> Identity {
     if flatpak.is_some() {
         return Identity { app: flatpak, sandboxed };
     }
-    let app = fs::read_to_string(proc.join(pid.to_string()).join("cgroup"))
-        .ok()
-        .and_then(|t| app_id_from_cgroup(&t));
+    let app = fs::read_to_string(proc.join(pid.to_string()).join("cgroup")).ok().and_then(|t| app_id_from_cgroup(&t));
     Identity { app, sandboxed }
 }
 
@@ -210,13 +208,7 @@ pub fn peer_cred(fd: std::os::unix::io::RawFd) -> io::Result<(i32, u32)> {
     let mut cred = libc::ucred { pid: 0, uid: 0, gid: 0 };
     let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
     let r = unsafe {
-        libc::getsockopt(
-            fd,
-            libc::SOL_SOCKET,
-            libc::SO_PEERCRED,
-            &mut cred as *mut _ as *mut libc::c_void,
-            &mut len,
-        )
+        libc::getsockopt(fd, libc::SOL_SOCKET, libc::SO_PEERCRED, &mut cred as *mut _ as *mut libc::c_void, &mut len)
     };
     if r != 0 {
         return Err(io::Error::last_os_error());
@@ -232,11 +224,17 @@ mod tests {
     #[test]
     fn app_identity_from_what_the_session_records() {
         assert_eq!(
-            app_id_from_cgroup("0::/user.slice/user-1000.slice/user@1000.service/app.slice/app-flatpak-org.example.Notes-4242.scope\n").as_deref(),
+            app_id_from_cgroup(
+                "0::/user.slice/user-1000.slice/user@1000.service/app.slice/app-flatpak-org.example.Notes-4242.scope\n"
+            )
+            .as_deref(),
             Some("org.example.Notes")
         );
         assert_eq!(
-            app_id_from_cgroup("0::/user.slice/user@1000.service/app.slice/app-glassine-org.glassine.Planner@a1b2.service").as_deref(),
+            app_id_from_cgroup(
+                "0::/user.slice/user@1000.service/app.slice/app-glassine-org.glassine.Planner@a1b2.service"
+            )
+            .as_deref(),
             Some("org.glassine.Planner")
         );
         assert_eq!(
@@ -244,10 +242,7 @@ mod tests {
             Some("org.example.Plain")
         );
         assert_eq!(app_id_from_cgroup("0::/user.slice/user-1000.slice/session-3.scope"), None); // a shell
-        assert_eq!(
-            app_id_from_cgroup("0::/user.slice/user@1000.service/app.slice/app-gnome-my\\x2dapp-1.scope"),
-            None
-        ); // no reverse-DNS id
+        assert_eq!(app_id_from_cgroup("0::/user.slice/user@1000.service/app.slice/app-gnome-my\\x2dapp-1.scope"), None); // no reverse-DNS id
         assert_eq!(
             app_id_from_cgroup("0::/app.slice/app-gnome-org.example.my\\x2dnotes-1.scope").as_deref(),
             Some("org.example.my-notes")
@@ -285,7 +280,8 @@ mod tests {
         for ok in ["org.example.Notes", "a.b", "org.example.my-notes", "org.x_y.Z9"] {
             assert!(is_app_id(ok), "{ok}");
         }
-        for bad in ["", "Notes", "org.", ".org.x", "9org.x", "org..x", "org.exa mple.X", "org.example.\u{e9}", "-org.x"] {
+        for bad in ["", "Notes", "org.", ".org.x", "9org.x", "org..x", "org.exa mple.X", "org.example.\u{e9}", "-org.x"]
+        {
             assert!(!is_app_id(bad), "{bad}");
         }
     }

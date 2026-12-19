@@ -26,11 +26,25 @@ pub const CAPABILITIES: [&str; 5] = ["answer", "transform", "transcribe", "speak
 /// What the connection threads and the engine's reader send to the core.
 pub enum Msg {
     /// a client is connected: who it is (resolved once, at accept)
-    Open { conn: u64, app: String, sandboxed: bool, tx: ConnTx },
+    Open {
+        conn: u64,
+        app: String,
+        sandboxed: bool,
+        tx: ConnTx,
+    },
     /// a request line; `front` is the caller's cgroup rule read for this request (FR-003)
-    Request { conn: u64, front: bool, bytes: usize, msg: Value },
+    Request {
+        conn: u64,
+        front: bool,
+        bytes: usize,
+        msg: Value,
+    },
     /// a line that could not be read as a request
-    Bad { conn: u64, id: Value, fail: Fail },
+    Bad {
+        conn: u64,
+        id: Value,
+        fail: Fail,
+    },
     Close(u64),
     Engine(u64, EngineLine),
     Shutdown,
@@ -228,10 +242,7 @@ impl Core {
                 Err(RecvTimeoutError::Disconnected) => break,
             }
             self.tick();
-            if self.conns.is_empty()
-                && self.engine.is_none()
-                && self.last_activity.elapsed() >= self.cfg.service_idle
-            {
+            if self.conns.is_empty() && self.engine.is_none() && self.last_activity.elapsed() >= self.cfg.service_idle {
                 break;
             }
         }
@@ -274,15 +285,12 @@ impl Core {
         match m {
             Msg::Open { conn, app, sandboxed, tx } => {
                 self.last_activity = Instant::now();
-                self.conns.insert(
-                    conn,
-                    Conn { app, sandboxed, tx, requests: HashSet::new(), convs: HashSet::new() },
-                );
+                self.conns.insert(conn, Conn { app, sandboxed, tx, requests: HashSet::new(), convs: HashSet::new() });
             }
             Msg::Request { conn, front, bytes, msg } => self.request(conn, front, bytes, msg),
             Msg::Bad { conn, id, fail } => self.send(conn, &response(&id, &Err(fail))),
             Msg::Close(conn) => self.close(conn),
-            Msg::Engine(gen, line) => self.from_engine(gen, line),
+            Msg::Engine(gen, line) => self.on_engine(gen, line),
             Msg::Shutdown => {}
         }
         self.pump();
@@ -297,18 +305,14 @@ impl Core {
     fn tick(&mut self) {
         let now = Instant::now();
         // an engine that overran its time is gone (docs/engine.md, Time)
-        let overrun = self
-            .engine
-            .as_ref()
-            .and_then(|e| e.inflight.as_ref())
-            .map_or(false, |f| now >= f.deadline);
+        let overrun = self.engine.as_ref().and_then(|e| e.inflight.as_ref()).is_some_and(|f| now >= f.deadline);
         if overrun {
             self.engine_failed("the engine did not answer in time");
             return;
         }
         // memory: give the model back when nothing is computing (FR-021)
         let idle = self.reqs.is_empty() && self.hello_waiters.is_empty() && self.ops.is_empty();
-        let free = self.engine.as_ref().map_or(false, |e| e.inflight.is_none());
+        let free = self.engine.as_ref().is_some_and(|e| e.inflight.is_none());
         if idle && free {
             if now.duration_since(self.last_activity) >= self.cfg.idle {
                 self.release_engine();
@@ -351,9 +355,9 @@ impl Core {
     }
 
     fn dispatch(&mut self, conn: u64, front: bool, bytes: usize, id: &Value, method: &str, p: &Value) -> Option<Reply> {
-        let (app, sandboxed) = match self.conns.get(&conn) {
-            Some(c) => (c.app.clone(), c.sandboxed),
-            None => return None,
+        let (app, sandboxed) = {
+            let c = self.conns.get(&conn)?;
+            (c.app.clone(), c.sandboxed)
         };
         let unsandboxed_only = |what: &str| -> Result<(), Fail> {
             if sandboxed {
@@ -403,7 +407,7 @@ impl Core {
             "running": self.engine.is_some(),
             "pid": self.engine.as_ref().map(|e| e.proc.pid),
             "starts": self.starts,
-            "loaded": self.engine.as_ref().map_or(false, |e| e.phase == Phase::Ready),
+            "loaded": self.engine.as_ref().is_some_and(|e| e.phase == Phase::Ready),
             "loads": self.loads,
         }})
     }
@@ -440,9 +444,7 @@ impl Core {
                     Some("unasked") => None,
                     _ => return Err(Fail::bad(format!("{k}: allowed, refused or unasked"))),
                 };
-                self.perms
-                    .set(app, k, val)
-                    .map_err(|_| Fail::new("failed", "the permissions could not be saved"))?;
+                self.perms.set(app, k, val).map_err(|_| Fail::new("failed", "the permissions could not be saved"))?;
             }
         }
         Ok(self.perms.all_states(app))
@@ -476,7 +478,10 @@ impl Core {
                     return Err(Fail {
                         permission: Some("background"),
                         state: Some("refused"),
-                        ..Fail::new("not-allowed", "the person doesn't let this app use the assistant in the background")
+                        ..Fail::new(
+                            "not-allowed",
+                            "the person doesn't let this app use the assistant in the background",
+                        )
                     })
                 }
                 // never asked by a prompt: the person turns it on in Settings
@@ -517,10 +522,7 @@ impl Core {
     }
 
     fn app_counts(&self, app: &str) -> (usize, usize) {
-        (
-            self.reqs.values().filter(|r| r.app == app).count(),
-            self.convs.values().filter(|c| c.app == app).count(),
-        )
+        (self.reqs.values().filter(|r| r.app == app).count(), self.convs.values().filter(|c| c.app == app).count())
     }
 
     fn start(&mut self, conn: u64, app: &str, front: bool, bytes: usize, p: &Value, conv: Option<String>) -> Reply {
@@ -567,7 +569,7 @@ impl Core {
             }
         }
         // FR-022: the model is loaded only when the system can hold it
-        let loaded_or_loading = self.engine.as_ref().map_or(false, |e| matches!(e.phase, Phase::Ready | Phase::Loading));
+        let loaded_or_loading = self.engine.as_ref().is_some_and(|e| matches!(e.phase, Phase::Ready | Phase::Loading));
         if !loaded_or_loading {
             self.memory_check()?;
         }
@@ -625,10 +627,9 @@ impl Core {
             .or_else(|| self.hello.as_ref().and_then(|h| h.get("memory_bytes")).and_then(|v| v.as_u64()))
             .unwrap_or(0);
         match mem::available(&self.cfg.meminfo) {
-            Some(avail) if avail < need.saturating_add(self.cfg.memory_margin) => Err(Fail::new(
-                "not-enough-memory",
-                "the assistant can't start now: there is not enough free memory",
-            )),
+            Some(avail) if avail < need.saturating_add(self.cfg.memory_margin) => {
+                Err(Fail::new("not-enough-memory", "the assistant can't start now: there is not enough free memory"))
+            }
             _ => Ok(()),
         }
     }
@@ -750,7 +751,7 @@ impl Core {
             if let Some(r) = cv.busy {
                 self.begin_stop(&r, "stopped");
             }
-            if cv.touched && self.engine.as_ref().map_or(false, |e| e.phase == Phase::Ready) {
+            if cv.touched && self.engine.as_ref().is_some_and(|e| e.phase == Phase::Ready) {
                 self.ops.push_back(Op::Drop(c.to_string()));
             }
         }
@@ -988,7 +989,8 @@ impl Core {
                         None => return true,
                     };
                     q.state = RState::Beginning;
-                    let instruction = q.conv.as_ref().and_then(|c| self.convs.get(c)).and_then(|c| c.instruction.clone());
+                    let instruction =
+                        q.conv.as_ref().and_then(|c| self.convs.get(c)).and_then(|c| c.instruction.clone());
                     let mut bounds = Map::new();
                     if let Some(n) = q.bounds.max_chars {
                         bounds.insert("max_chars".into(), json!(n));
@@ -1059,7 +1061,8 @@ impl Core {
             ready.push((q.prio, r, q));
         }
         for prio in [Prio::Foreground, Prio::Background] {
-            let mut apps: Vec<&str> = ready.iter().filter(|(p, _, _)| *p == prio).map(|(_, _, q)| q.app.as_str()).collect();
+            let mut apps: Vec<&str> =
+                ready.iter().filter(|(p, _, _)| *p == prio).map(|(_, _, q)| q.app.as_str()).collect();
             if apps.is_empty() {
                 continue;
             }
@@ -1081,7 +1084,7 @@ impl Core {
         None
     }
 
-    fn from_engine(&mut self, gen: u64, line: EngineLine) {
+    fn on_engine(&mut self, gen: u64, line: EngineLine) {
         if self.engine.as_ref().map_or(true, |e| e.gen != gen) {
             return;
         }
@@ -1119,7 +1122,8 @@ impl Core {
                     if let Some(e) = self.engine.as_mut() {
                         e.phase = Phase::Unloaded;
                         e.max_parallel = v.get("max_parallel").and_then(|n| n.as_u64()).unwrap_or(1).max(1) as usize;
-                        e.max_step = Duration::from_millis(v.get("max_step_ms").and_then(|n| n.as_u64()).unwrap_or(500));
+                        e.max_step =
+                            Duration::from_millis(v.get("max_step_ms").and_then(|n| n.as_u64()).unwrap_or(500));
                     }
                     self.hello = Some(v);
                     for (conn, id) in std::mem::take(&mut self.hello_waiters) {
@@ -1408,7 +1412,11 @@ fn parse_start(capability: &str, p: &Value, max_chars: usize) -> Result<Spec, Fa
                         return Err(Fail::bad("options.instruction: what to do with the text"));
                     }
                 }
-                _ => return Err(Fail::bad("options.transformation: summarize, shorten, bullets, fix, rewrite, translate or free")),
+                _ => {
+                    return Err(Fail::bad(
+                        "options.transformation: summarize, shorten, bullets, fix, rewrite, translate or free",
+                    ))
+                }
             }
         }
         "transcribe" => {
@@ -1449,7 +1457,10 @@ fn parse_start(capability: &str, p: &Value, max_chars: usize) -> Result<Spec, Fa
                         .ok_or_else(|| Fail::bad("bounds.languages: a list of language codes"))?;
                 }
                 "style" => {
-                    let s = v.as_str().filter(|s| s.len() <= 4000).ok_or_else(|| Fail::bad("bounds.style: text of at most 4000 bytes"))?;
+                    let s = v
+                        .as_str()
+                        .filter(|s| s.len() <= 4000)
+                        .ok_or_else(|| Fail::bad("bounds.style: text of at most 4000 bytes"))?;
                     bounds.style = Some(s.to_string());
                 }
                 other => return Err(Fail::bad(format!("bounds.{other}: unknown"))),

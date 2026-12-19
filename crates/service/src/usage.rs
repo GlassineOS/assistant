@@ -45,10 +45,7 @@ impl Usage {
     }
 
     pub fn list(&self, app: Option<&str>) -> Vec<Value> {
-        self.load()
-            .into_iter()
-            .filter(|e| app.map_or(true, |a| e["app"] == a))
-            .collect()
+        self.load().into_iter().filter(|e| app.map_or(true, |a| e["app"] == a)).collect()
     }
 
     pub fn clear(&self, app: Option<&str>) {

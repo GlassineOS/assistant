@@ -42,7 +42,7 @@ impl EngineProc {
         }
         let mut child = c.spawn()?;
         let stdin = child.stdin.take();
-        let out = child.stdout.take().ok_or_else(|| io::Error::new(io::ErrorKind::Other, "no stdout"))?;
+        let out = child.stdout.take().ok_or_else(|| io::Error::other("no stdout"))?;
         let pid = child.id();
         std::thread::spawn(move || {
             let mut r = BufReader::new(out);

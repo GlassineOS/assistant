@@ -114,7 +114,8 @@ fn serve_conn(sh: Arc<Shared>, stream: UnixStream, fake_pid: Option<i32>) {
         None => {
             // no app id: refused, whatever it asks
             if let Ok(Line::Request(l)) = read_request(&mut reader, 1 << 20) {
-                let rid = serde_json::from_slice::<Value>(&l).ok().and_then(|v| v.get("id").cloned()).unwrap_or(Value::Null);
+                let rid =
+                    serde_json::from_slice::<Value>(&l).ok().and_then(|v| v.get("id").cloned()).unwrap_or(Value::Null);
                 let f = Fail::new("unknown-caller", "the system can't tell which app this is");
                 let mut s = &stream;
                 let _ = writeln!(s, "{}", response(&rid, &Err(f)));
@@ -154,7 +155,7 @@ fn serve_conn(sh: Arc<Shared>, stream: UnixStream, fake_pid: Option<i32>) {
             Ok(Line::Request(l)) => {
                 let v: Result<Value, _> = serde_json::from_slice(&l);
                 let m = match v {
-                    Ok(v) if v.is_object() && v.get("method").map_or(false, |m| m.is_string()) => {
+                    Ok(v) if v.is_object() && v.get("method").is_some_and(|m| m.is_string()) => {
                         let front = ident::in_front(ident::read_cgroup(&sh.proc_root, pid).as_deref());
                         Msg::Request { conn, front, bytes: l.len(), msg: v }
                     }

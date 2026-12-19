@@ -32,7 +32,12 @@ pub const BUS_NAME: &str = "org.glassine.Assistant1";
 pub enum Error {
     Io(io::Error),
     /// the service answered with an error (`code` as in docs/service.md)
-    Service { code: String, message: String, permission: Option<String>, state: Option<String> },
+    Service {
+        code: String,
+        message: String,
+        permission: Option<String>,
+        state: Option<String>,
+    },
     /// the service could not be reached or started
     NotRunning(String),
     /// the service said something this library does not understand
@@ -162,7 +167,7 @@ pub fn activate() -> io::Result<()> {
     if st.success() {
         Ok(())
     } else {
-        Err(io::Error::new(io::ErrorKind::Other, "the bus could not start the service"))
+        Err(io::Error::other("the bus could not start the service"))
     }
 }
 

@@ -68,21 +68,14 @@ impl Perms {
     /// The system's own apps: allowed `use` without being asked.
     pub fn system_app(&self, app: &str) -> bool {
         match fs::read_to_string(&self.system_apps) {
-            Ok(t) => t
-                .lines()
-                .map(|l| l.split('#').next().unwrap_or("").trim())
-                .any(|l| l == app),
+            Ok(t) => t.lines().map(|l| l.split('#').next().unwrap_or("").trim()).any(|l| l == app),
             Err(_) => false,
         }
     }
 
     /// The person's choice wins over the system list; unasked when neither says.
     pub fn state(&self, app: &str, kind: &str) -> State {
-        let stored = self
-            .load()
-            .get(app)
-            .and_then(|p| p.get(kind))
-            .and_then(|s| s.as_str().map(str::to_string));
+        let stored = self.load().get(app).and_then(|p| p.get(kind)).and_then(|s| s.as_str().map(str::to_string));
         match stored.as_deref() {
             Some("allowed") => State::Allowed,
             Some("refused") => State::Refused,
@@ -123,10 +116,7 @@ impl Perms {
     /// `value`: allowed, refused, or None (back to unasked).
     pub fn set(&self, app: &str, kind: &str, value: Option<&str>) -> io::Result<()> {
         let mut apps = self.load();
-        let mut p = apps
-            .remove(app)
-            .and_then(|v| v.as_object().cloned())
-            .unwrap_or_default();
+        let mut p = apps.remove(app).and_then(|v| v.as_object().cloned()).unwrap_or_default();
         match value {
             Some(v) => {
                 p.insert(kind.to_string(), json!(v));
@@ -165,7 +155,8 @@ mod tests {
     #[test]
     fn states_and_system_apps() {
         let d = tmp("a");
-        fs::write(d.join("system-apps"), "# the system's own\norg.glassine.Assistant\norg.glassine.Keyboard # kb\n").unwrap();
+        fs::write(d.join("system-apps"), "# the system's own\norg.glassine.Assistant\norg.glassine.Keyboard # kb\n")
+            .unwrap();
         let p = Perms::new(d.join("apps.json"), d.join("system-apps"));
         assert_eq!(p.state("org.example.A", "use"), State::Unasked);
         assert_eq!(p.state("org.glassine.Keyboard", "use"), State::Allowed);

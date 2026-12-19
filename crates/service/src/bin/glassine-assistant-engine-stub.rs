@@ -81,7 +81,7 @@ fn transform(kind: &str, text: &str, o: &Value) -> String {
     let ws = words(text);
     match kind {
         "summarize" => sentences(text).first().cloned().unwrap_or_default(),
-        "shorten" => ws[..(ws.len() + 1) / 2].join(" "),
+        "shorten" => ws[..ws.len().div_ceil(2)].join(" "),
         "bullets" => ws.iter().map(|w| format!("- {w}")).collect::<Vec<_>>().join("\n"),
         "fix" => {
             let t = ws.join(" ");
@@ -99,7 +99,15 @@ fn b64_len(v: &Value) -> usize {
 }
 
 fn main() {
-    let mut a = Args { step_ms: 0, load_ms: 0, max_parallel: 4, max_convs: 8, memory_bytes: 0, fail_load: false, max_step_ms: 200 };
+    let mut a = Args {
+        step_ms: 0,
+        load_ms: 0,
+        max_parallel: 4,
+        max_convs: 8,
+        memory_bytes: 0,
+        fail_load: false,
+        max_step_ms: 200,
+    };
     let mut it = std::env::args().skip(1);
     while let Some(k) = it.next() {
         let num = |it: &mut std::iter::Skip<std::env::Args>| it.next().and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
@@ -208,13 +216,21 @@ fn main() {
                             }
                         }
                         "transform" => {
-                            let t = transform(opt["transformation"].as_str().unwrap_or(""), inp["text"].as_str().unwrap_or(""), opt);
+                            let t = transform(
+                                opt["transformation"].as_str().unwrap_or(""),
+                                inp["text"].as_str().unwrap_or(""),
+                                opt,
+                            );
                             job.pieces = text_pieces(&words(&t));
                         }
                         "speak" => {
                             let play = opt["output"] == "play";
                             for s in sentences(inp["text"].as_str().unwrap_or("")) {
-                                job.pieces.push_back(if play { json!({"kind": "played", "text": s}) } else { fake_audio(&s) });
+                                job.pieces.push_back(if play {
+                                    json!({"kind": "played", "text": s})
+                                } else {
+                                    fake_audio(&s)
+                                });
                             }
                         }
                         "describe" => {
@@ -228,7 +244,8 @@ fn main() {
                             } else {
                                 let n = b64_len(&inp["audio"]["data"]);
                                 job.pieces.push_back(json!({"kind": "partial", "text": format!("heard {n} bytes")}));
-                                job.pieces.push_back(json!({"kind": "text", "text": format!("transcript of {n} bytes")}));
+                                job.pieces
+                                    .push_back(json!({"kind": "text", "text": format!("transcript of {n} bytes")}));
                             }
                         }
                         _ => reply = err("unsupported"),

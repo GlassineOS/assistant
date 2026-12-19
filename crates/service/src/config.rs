@@ -113,9 +113,7 @@ impl Config {
                 "memory_margin_mb" => c.memory_margin = v.as_u64().ok_or_else(bad)? << 20,
                 "idle_seconds" => c.idle = secs(v).ok_or_else(bad)?,
                 "service_idle_seconds" => c.service_idle = secs(v).ok_or_else(bad)?,
-                "ask_command" => {
-                    c.ask_command = if v.is_null() { None } else { Some(strings(v).ok_or_else(bad)?) }
-                }
+                "ask_command" => c.ask_command = if v.is_null() { None } else { Some(strings(v).ok_or_else(bad)?) },
                 "system_apps_file" => c.system_apps_file = v.as_str().ok_or_else(bad)?.into(),
                 "permissions_file" => c.permissions_file = v.as_str().ok_or_else(bad)?.into(),
                 "usage_file" => c.usage_file = v.as_str().ok_or_else(bad)?.into(),
@@ -165,7 +163,8 @@ mod tests {
 
     #[test]
     fn keys_and_fractions() {
-        let c = Config::from_json(&json!({"idle_seconds": 0.25, "memory_margin_mb": 1, "ask_command": ["x", "y"]})).unwrap();
+        let c = Config::from_json(&json!({"idle_seconds": 0.25, "memory_margin_mb": 1, "ask_command": ["x", "y"]}))
+            .unwrap();
         assert_eq!(c.idle, Duration::from_millis(250));
         assert_eq!(c.memory_margin, 1 << 20);
         assert_eq!(c.ask_command, Some(vec!["x".to_string(), "y".to_string()]));
