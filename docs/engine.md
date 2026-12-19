@@ -113,8 +113,83 @@ The **model manifest** (configuration `model_manifest`, default
 `/usr/share/glassine/assistant/model.json`) is a JSON object that belongs to the engine and
 the model's package. The front reads exactly one thing from it: `memory_bytes`, the memory
 needed to hold the model (FR-022). It also says whether a model is installed at all: no readable
-manifest means the service answers every request with `no-model` (FR-024). An engine reads the
-rest of it however it likes (file names, checksums, licence).
+manifest means the service answers every request with `no-model` (FR-024). The engine reads the
+rest of it; the fields of the real engine are below. The model's files are not part of this
+repository and not of the service: the package that installs the model writes the manifest.
+
+## The real engine (`glassine-assistant-engine`)
+
+The program in `engine/` implements this contract on llama.cpp (the GlassineOS fork, libllama
+and libmtmd, linked statically) for the LFM3-Omni model family. It finds its manifest through
+`--manifest PATH`, else the environment variable `GLASSINE_ASSISTANT_MODEL_MANIFEST`, else
+`/usr/share/glassine/assistant/model.json` (the front's `model_manifest` should be the same
+file: the service passes nothing to the engine, so a non-default path goes into
+`engine_command` as `--manifest`). `--threads N` overrides the manifest's `threads`;
+`--verbose` (or `GLASSINE_ENGINE_VERBOSE=1`) writes timings (numbers, never content) to stderr.
+
+### The manifest fields
+
+File names are relative to the directory of the manifest (an absolute path is used as is).
+Everything but `text_model` is optional.
+
+| Field | Default | Meaning |
+|---|---|---|
+| `format` | 1 | the manifest format |
+| `text_model` | (needed) | the language model, a GGUF file |
+| `encoders.vision` | none | the image encoder (`describe`, and `answer` with images) |
+| `encoders.audio_in` | none | the audio encoder (`transcribe`, and `answer` with audio) |
+| `encoders.speech_out` | none | the speech decoder and its voices (`speak`, and `answer` with `speak`) |
+| `capabilities` | all the files allow | limits the offered capabilities (`answer`, `transform`, `transcribe`, `describe`, `speak`) |
+| `languages` | `en` good | what `hello` reports (code and `good`/`fair`/`basic`) |
+| `voices` | `female`, `male` | what `hello` reports (`id`, `language`, `fast`); the `id` is the voice name the model knows; `"*"` as `language` means every language of `languages` |
+| `memory_bytes` | 0 | the memory the loaded model needs: the front's memory rule goes by it |
+| `threads` | online CPUs | threads for computing (decoding and encoding) |
+| `context_tokens` | 4096 | tokens per conversation or request; more makes the conversation drop |
+| `max_new_tokens` | 1024 | the longest text answer (then `length`) |
+| `max_step_ms` | 200 | the step time `hello` promises (see below) |
+| `max_parallel` | 4 | requests begun at once |
+| `max_conversations` | 4 | conversations kept besides the running requests |
+| `max_request_bytes` | 8388608 | what `hello` reports |
+| `max_audio_seconds` | 120 | longer audio is `bad-request` |
+| `image_max_tokens` | the encoder's | caps the tokens one image costs (less time and memory) |
+| `default_language` | `en` | for `transcribe`, `speak` and `answer` with `speak` when the request names none |
+| `default_voice` | first of `voices` | |
+
+`data/model.example.json` is an example. A capability is offered when the files for it are
+there: an encoder file that is missing is a capability that is left out of `hello`.
+
+### What it does, and where it deviates
+
+- **Capabilities.** `answer` (text, images or one recording in; text out, and speech with
+  `options.speak`), `transform`, `transcribe`, `describe`, `speak`. Images and audio together in
+  one `answer` are `unsupported`. `speak` with `output: "play"` is `unsupported` (the engine has
+  no audio output; `hello` lists only `audio`).
+- **Text** is greedy (no sampling). The chat template is the model's own, with its hidden
+  reasoning switched off; the literal `<think>` tags are removed from the stream.
+- **Conversations** keep the model's state per conversation (a slot with its own context): a new turn
+  only computes what is new. The slot count is `max_parallel + max_conversations`; the least
+  recently used idle conversation is given up when all are taken, one that no longer fits
+  `context_tokens` is given up and the turn runs on its own; both are reported in `dropped`. A
+  changed `instruction` or a template that formats the earlier turns differently makes the
+  engine start the sequence again from the turns as text (images and audio of earlier turns
+  become the word `[media]`). A turn that is stopped keeps what the app has seen; one that is
+  stopped while the prompt is still being read gives the conversation up (`dropped`).
+- **Steps.** Decoding runs in the step itself (about `max_step_ms` * 0.6, at most 16 tokens). Work
+  that cannot be cut into steps (reading the prompt with its images or audio, one sentence of
+  speech) runs on a worker thread; `step` answers `more` with no pieces until it is done, so a
+  step stays within `max_step_ms` while the model is busy; other requests wait their turn
+  meanwhile (one such job at a time). `stop` of a request in such a job returns at once and
+  aborts the computation at its next check; a single encoder pass cannot be aborted and still
+  runs to its end.
+  On slow hardware a single token can take longer than `max_step_ms`: the manifest's value has
+  to be at least that.
+- **Streamed `transcribe`** collects the audio and transcribes it when `last` arrives: there
+  are no `partial` pieces yet (the contract allows none).
+- **`speak`** returns one `audio` piece per sentence (`pcm_s16le`, mono, the voice's rate: 24000 Hz),
+  and `answer` with `speak` the text first and the sentences after it. `max_seconds` is honoured
+  (`length`).
+- **Errors** found in the media (a file that is not an image, audio that cannot be decoded) are
+  `bad-request` in reply to the first `step`, not to `begin` (`begin` does not compute).
 
 ### `load`
 

@@ -1,8 +1,9 @@
 # The build and check image (make docker-check): the pinned Rust image plus the tools
 # `make check` needs, the libraries the app draws with, and the GlassineOS UI library
-# (libglassine-ui) built from the pinned commit of GlassineOS/ui. CI uses the same steps.
+# (libglassine-ui) built from the pinned commit of GlassineOS/ui, and cmake for the engine
+# (engine/, C++). CI uses the same steps.
 FROM rust:1.99-alpine3.24
-RUN apk add --no-cache musl-dev make dbus git build-base pkgconf \
+RUN apk add --no-cache musl-dev make dbus git build-base pkgconf cmake samurai linux-headers \
         cairo-dev pango-dev librsvg-dev glib-dev fontconfig-dev wayland-dev libxkbcommon-dev \
         font-dejavu adwaita-icon-theme \
     && rustup component add rustfmt clippy

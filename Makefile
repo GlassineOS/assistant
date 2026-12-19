@@ -5,7 +5,8 @@ PREFIX ?= /usr
 DESTDIR ?=
 IMAGE ?= glassine-assistant-dev
 
-.PHONY: all check fmt build test install install-stub docker-image docker-check docker-aarch64
+.PHONY: all check fmt build test install install-stub docker-image docker-check docker-aarch64 \
+        engine engine-smoke engine-test engine-aarch64 docker-engine-test
 
 all: build
 
@@ -19,7 +20,7 @@ fmt:
 # apps of a test); no target that installs or releases builds with it.
 TESTFEATURES = --features glassine-assistant-service/test-hooks
 
-check:
+check: engine engine-smoke
 	$(CARGO) fmt --all --check
 	$(CARGO) clippy --workspace --all-targets --locked $(TESTFEATURES) -- -D warnings
 	$(CARGO) test --workspace --locked $(TESTFEATURES)
@@ -65,3 +66,41 @@ OUT ?= out/aarch64
 docker-aarch64: docker-image
 	mkdir -p $(OUT)
 	docker run --rm -v $$PWD:/w -w /w -v $$(cd $(OUT) && pwd):/out -e HOME=/tmp -e CARGO_HOME=/tmp/cargo-home $(IMAGE) sh tools/cross-aarch64.sh /out
+
+# ---- the engine (engine/, C++ on the llama.cpp fork in the submodule engine/llama.cpp) ----
+# `engine` is the portable build (no -march=native) that `check` builds; `engine-test` builds the
+# native one and runs the engine conformance test (crates/service/tests/service/engine.rs) against
+# a real model when GLASSINE_TEST_MODEL_DIR is set (a directory with a model.json and the files
+# it names); without it the target skips, as CI has no model.
+ENGINE_BIN = engine/build-ci/glassine-assistant-engine
+ENGINE_NATIVE_BIN = engine/build-x86/glassine-assistant-engine
+ENGINE_JOBS ?= $(shell nproc)
+
+engine:
+	cmake -S engine -B engine/build-ci -G Ninja -DCMAKE_BUILD_TYPE=Release -DGGML_NATIVE=OFF -DENGINE_STATIC=ON
+	cmake --build engine/build-ci -j$(ENGINE_JOBS) --target glassine-assistant-engine
+
+engine-smoke: engine
+	tools/engine-smoke.sh $(ENGINE_BIN)
+
+engine-test:
+ifeq ($(GLASSINE_TEST_MODEL_DIR),)
+	@echo "engine-test: GLASSINE_TEST_MODEL_DIR is not set, skipped (no model in CI)"
+else
+	cmake -S engine -B engine/build-x86 -G Ninja -DCMAKE_BUILD_TYPE=Release -DGGML_NATIVE=ON -DENGINE_STATIC=ON
+	cmake --build engine/build-x86 -j$(ENGINE_JOBS) --target glassine-assistant-engine
+	GLASSINE_ENGINE="$(CURDIR)/$(ENGINE_NATIVE_BIN) --manifest $(GLASSINE_TEST_MODEL_DIR)/model.json" \
+	  $(CARGO) test -p glassine-assistant-service --test service --locked $(TESTFEATURES) -- the_stub_keeps_the_engine_contract --nocapture
+endif
+
+# the same in the dev image; the model directory and what its symlinks point to (GLASSINE_TEST_MOUNTS) are mounted read-only
+docker-engine-test: docker-image
+	docker run --rm --user $$(id -u):$$(id -g) -v $$PWD:/w -w /w -e HOME=/tmp -e CARGO_HOME=/w/.cargo-home \
+	  $(foreach d,$(GLASSINE_TEST_MOUNTS),-v $(d):$(d):ro) -e GLASSINE_TEST_MODEL_DIR=$(GLASSINE_TEST_MODEL_DIR) \
+	  $(IMAGE) make engine-test
+
+# the tablet: engine, service and client, static aarch64 musl, into out/aarch64 (needs docker;
+# the cross image is the dev image plus zig: docker build -f tools/cross.Dockerfile)
+engine-aarch64:
+	tools/engine-build.sh aarch64
+	tools/cross-rust.sh

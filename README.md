@@ -28,10 +28,11 @@ the background.
 Accepted specifications: `specs/001-assistant-service` (the service and its interface) and
 `specs/002-assistant-app`.
 
-The front half of the service is implemented (`crates/service`: the socket, who is calling,
-permissions, usage list, scheduling and memory) with a stub engine for tests, and the client
-library and a command line client (`crates/client`). The engine that holds the model is not
-written yet.
+The service is implemented (`crates/service`: the socket, who is calling, permissions, usage
+list, scheduling and memory) with a stub engine for tests, and the client library and a command
+line client (`crates/client`). The real engine is `engine/` (C++ on the GlassineOS llama.cpp
+fork, submodule `engine/llama.cpp`): answer, transform, transcribe, describe and speak with the
+LFM3-Omni model.
 
 The assistant app (`crates/app`, `glassine-assistant-app`, desktop entry
 `data/org.glassine.Assistant.desktop`) is a first version: a Wayland window drawn with the
@@ -49,7 +50,12 @@ chooses the folder).
   the Flatpak permission, starting, memory); schema `docs/service.schema.json`, examples
   `docs/examples/`.
 - `docs/engine.md`: the line contract an engine implements (`docs/engine.schema.json`).
-- `make check` (fmt, clippy, tests; `make docker-check` without a Rust toolchain).
+- `make check` (fmt, clippy, tests, and the engine's build and its no-model smoke test;
+  `make docker-check` without a toolchain). `git submodule update --init` first.
+- `make engine-test GLASSINE_TEST_MODEL_DIR=DIR` runs the engine conformance test against a real
+  model (DIR holds a `model.json` and the files it names; skipped without the variable, CI has
+  no model). `make engine-aarch64` builds the engine and the service for the tablet (static
+  musl, `out/aarch64/`); the model is installed by hand and never published.
 
 ## How this is made
 
