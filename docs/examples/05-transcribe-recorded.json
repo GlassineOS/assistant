@@ -1,0 +1,66 @@
+{
+  "title": "transcribe: recorded audio, partial then final text",
+  "lines": [
+    {
+      "from": "app",
+      "line": {
+        "id": 1,
+        "method": "request.start",
+        "params": {
+          "capability": "transcribe",
+          "input": {
+            "audio": {
+              "format": "pcm_s16le",
+              "rate": 16000,
+              "data": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+            }
+          },
+          "bounds": {
+            "languages": [
+              "de"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "from": "service",
+      "line": {
+        "id": 1,
+        "result": {
+          "request": "r5",
+          "priority": "foreground"
+        }
+      }
+    },
+    {
+      "from": "service",
+      "line": {
+        "event": "piece",
+        "request": "r5",
+        "index": 0,
+        "kind": "partial",
+        "text": "Guten"
+      }
+    },
+    {
+      "from": "service",
+      "line": {
+        "event": "piece",
+        "request": "r5",
+        "index": 1,
+        "kind": "text",
+        "text": "Guten Morgen zusammen."
+      }
+    },
+    {
+      "from": "service",
+      "line": {
+        "event": "end",
+        "request": "r5",
+        "reason": "finished",
+        "compute_ms": 520
+      }
+    }
+  ]
+}

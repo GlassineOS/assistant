@@ -1,0 +1,131 @@
+{
+  "title": "hello: what the running system offers and what this app may do",
+  "lines": [
+    {
+      "from": "app",
+      "line": {
+        "id": 1,
+        "method": "hello",
+        "params": {}
+      }
+    },
+    {
+      "from": "service",
+      "line": {
+        "id": 1,
+        "result": {
+          "version": 1,
+          "app": "org.example.Notes",
+          "sandboxed": true,
+          "permissions": {
+            "use": "allowed",
+            "background": "unasked"
+          },
+          "capabilities": [
+            {
+              "name": "answer",
+              "inputs": [
+                "text",
+                "image",
+                "audio"
+              ],
+              "outputs": [
+                "text",
+                "audio"
+              ]
+            },
+            {
+              "name": "transform",
+              "inputs": [
+                "text"
+              ],
+              "outputs": [
+                "text"
+              ]
+            },
+            {
+              "name": "transcribe",
+              "inputs": [
+                "audio"
+              ],
+              "outputs": [
+                "text"
+              ]
+            },
+            {
+              "name": "speak",
+              "inputs": [
+                "text"
+              ],
+              "outputs": [
+                "audio",
+                "play"
+              ]
+            },
+            {
+              "name": "describe",
+              "inputs": [
+                "image",
+                "text"
+              ],
+              "outputs": [
+                "text"
+              ]
+            }
+          ],
+          "languages": [
+            {
+              "code": "de",
+              "quality": "good"
+            },
+            {
+              "code": "en",
+              "quality": "good"
+            },
+            {
+              "code": "fr",
+              "quality": "fair"
+            }
+          ],
+          "voices": [
+            {
+              "id": "voice-1",
+              "language": "de",
+              "fast": true
+            },
+            {
+              "id": "voice-2",
+              "language": "en",
+              "fast": false
+            }
+          ],
+          "max_request_bytes": 8388608,
+          "max_result_chars": 1048576
+        }
+      }
+    },
+    {
+      "from": "app",
+      "line": {
+        "id": 2,
+        "method": "status",
+        "params": {}
+      }
+    },
+    {
+      "from": "service",
+      "line": {
+        "id": 2,
+        "result": {
+          "engine": {
+            "running": false,
+            "pid": null,
+            "starts": 0,
+            "loaded": false,
+            "loads": 0
+          }
+        }
+      }
+    }
+  ]
+}

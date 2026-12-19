@@ -9,7 +9,9 @@
 //!
 //! Test hooks in a request's `input` (a real engine ignores unknown fields): `stub_words`
 //! (answer with that many words), `stub_crash` (exit at `begin`), `stub_hang` (never answer a
-//! `step`).
+//! `step`), `stub_draft` (answer through a stand-in for speculative decoding: a draft guesses
+//! words, a guess is kept only when the model's own next word is the same, FR-023; the answer
+//! must be the same with and without it).
 
 use serde_json::{json, Value};
 use std::collections::{HashMap, VecDeque};
@@ -47,6 +49,17 @@ fn text_pieces(ws: &[String]) -> VecDeque<Value> {
         .enumerate()
         .map(|(i, w)| json!({"kind": "text", "text": if i + 1 < ws.len() { format!("{w} ") } else { w.clone() }}))
         .collect()
+}
+
+/// A draft guesses the next word (wrong for every third one); the model's own word decides.
+/// The result is always the model's words (FR-023).
+fn with_draft(model: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    for (i, own) in model.iter().enumerate() {
+        let guess = if i % 3 == 2 { format!("{own}?") } else { own.clone() };
+        out.push(if &guess == own { guess } else { own.clone() });
+    }
+    out
 }
 
 fn fake_audio(sentence: &str) -> Value {
@@ -210,6 +223,7 @@ fn main() {
                                 }
                                 w
                             };
+                            let ws = if inp["stub_draft"] == true { with_draft(&ws) } else { ws };
                             job.pieces = text_pieces(&ws);
                             if opt["speak"] == true {
                                 job.pieces.push_back(fake_audio(&ws.join(" ")));

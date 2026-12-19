@@ -1,0 +1,98 @@
+{
+  "title": "describe: an image to text, with and without a question",
+  "lines": [
+    {
+      "from": "app",
+      "line": {
+        "id": 1,
+        "method": "request.start",
+        "params": {
+          "capability": "describe",
+          "input": {
+            "image": {
+              "format": "png",
+              "data": "iVBORy4uLi4="
+            }
+          }
+        }
+      }
+    },
+    {
+      "from": "service",
+      "line": {
+        "id": 1,
+        "result": {
+          "request": "r9",
+          "priority": "foreground"
+        }
+      }
+    },
+    {
+      "from": "service",
+      "line": {
+        "event": "piece",
+        "request": "r9",
+        "index": 0,
+        "kind": "text",
+        "text": "A whiteboard with a list of three tasks."
+      }
+    },
+    {
+      "from": "service",
+      "line": {
+        "event": "end",
+        "request": "r9",
+        "reason": "finished",
+        "compute_ms": 4100
+      }
+    },
+    {
+      "from": "app",
+      "line": {
+        "id": 2,
+        "method": "request.start",
+        "params": {
+          "capability": "describe",
+          "input": {
+            "image": {
+              "format": "jpeg",
+              "data": "/9guLg=="
+            }
+          },
+          "options": {
+            "question": "What does the sign say?"
+          }
+        }
+      }
+    },
+    {
+      "from": "service",
+      "line": {
+        "id": 2,
+        "result": {
+          "request": "r10",
+          "priority": "foreground"
+        }
+      }
+    },
+    {
+      "from": "service",
+      "line": {
+        "event": "piece",
+        "request": "r10",
+        "index": 0,
+        "kind": "text",
+        "text": "It says Exit."
+      }
+    },
+    {
+      "from": "service",
+      "line": {
+        "event": "end",
+        "request": "r10",
+        "reason": "finished",
+        "compute_ms": 3300
+      }
+    }
+  ]
+}

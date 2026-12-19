@@ -93,6 +93,8 @@ struct Req {
     audio_secs: f64,
     index: u64,
     starved: bool,
+    /// the app has been told the model is loading
+    loading_told: bool,
     /// set when the request is being ended (stop, bound, disconnect): why
     ending: Option<&'static str>,
     seq: u64,
@@ -176,7 +178,10 @@ pub struct Core {
     asked: HashSet<(String, String)>,
     starts: u64,
     loads: u64,
+    /// the service had a client, a request or an engine to look after
     last_activity: Instant,
+    /// the model was last used (a request, a conversation, hello): the idle time counts from here
+    last_use: Instant,
     last_poll: Instant,
     sched: u64,
     last_app: [Option<String>; 2],
@@ -224,6 +229,7 @@ impl Core {
             starts: 0,
             loads: 0,
             last_activity: now,
+            last_use: now,
             last_poll: now,
             sched: 0,
             last_app: [None, None],
@@ -267,7 +273,7 @@ impl Core {
                 if let Some(f) = &e.inflight {
                     upto(f.deadline.saturating_duration_since(now));
                 } else if self.reqs.is_empty() {
-                    let idle_end = self.last_activity + self.cfg.idle;
+                    let idle_end = self.last_use + self.cfg.idle;
                     upto(idle_end.saturating_duration_since(now));
                     upto(self.cfg.poll);
                 }
@@ -284,7 +290,6 @@ impl Core {
     fn handle(&mut self, m: Msg) {
         match m {
             Msg::Open { conn, app, sandboxed, tx } => {
-                self.last_activity = Instant::now();
                 self.conns.insert(conn, Conn { app, sandboxed, tx, requests: HashSet::new(), convs: HashSet::new() });
             }
             Msg::Request { conn, front, bytes, msg } => self.request(conn, front, bytes, msg),
@@ -314,7 +319,7 @@ impl Core {
         let idle = self.reqs.is_empty() && self.hello_waiters.is_empty() && self.ops.is_empty();
         let free = self.engine.as_ref().is_some_and(|e| e.inflight.is_none());
         if idle && free {
-            if now.duration_since(self.last_activity) >= self.cfg.idle {
+            if now.duration_since(self.last_use) >= self.cfg.idle {
                 self.release_engine();
             } else if now.duration_since(self.last_poll) >= self.cfg.poll {
                 self.last_poll = now;
@@ -342,7 +347,15 @@ impl Core {
         let method = msg.get("method").and_then(|m| m.as_str()).unwrap_or("").to_string();
         let empty = json!({});
         let params = msg.get("params").unwrap_or(&empty);
-        self.last_activity = Instant::now();
+        // asking what the service is doing, or the person's settings, is not use of the model
+        // and does not keep it in memory (FR-021, FR-025)
+        if !matches!(
+            method.as_str(),
+            "status" | "permission.get" | "permission.set" | "permission.list" | "usage.list" | "usage.clear"
+        ) {
+            self.last_activity = Instant::now();
+            self.last_use = self.last_activity;
+        }
         let r = if !params.is_object() {
             Some(Err(Fail::bad("params: an object")))
         } else {
@@ -604,6 +617,7 @@ impl Core {
                 audio_secs: 0.0,
                 index: 0,
                 starved: false,
+                loading_told: false,
                 ending: None,
                 seq,
                 last_step: 0,
@@ -711,6 +725,7 @@ impl Core {
             self.usage.add(&q.app, &q.capability, q.started_unix, q.compute.as_millis() as u64);
         }
         self.last_activity = Instant::now();
+        self.last_use = self.last_activity;
     }
 
     fn conv_open(&mut self, conn: u64, app: &str, front: bool, p: &Value) -> Reply {
@@ -871,7 +886,24 @@ impl Core {
         self.drop_all_conversations();
     }
 
+    /// FR-021: every request that waits for the model to load is told so, also one that
+    /// arrives while it loads (its answer to `request.start` was sent before this runs).
+    fn tell_loading(&mut self) {
+        if self.engine.as_ref().map(|e| e.phase) != Some(Phase::Loading) {
+            return;
+        }
+        let ids: Vec<String> = self.reqs.iter().filter(|(_, q)| !q.loading_told).map(|(r, _)| r.clone()).collect();
+        for r in ids {
+            if let Some(q) = self.reqs.get_mut(&r) {
+                q.loading_told = true;
+                let conn = q.conn;
+                self.send(conn, &json!({"event": "state", "request": r, "state": "loading"}));
+            }
+        }
+    }
+
     fn pump(&mut self) {
+        self.tell_loading();
         loop {
             if self.engine.is_none() {
                 if !self.engine_busy_with_work() {
@@ -906,14 +938,10 @@ impl Core {
                         }
                         continue;
                     }
-                    for r in &queued {
-                        if let Some(q) = self.reqs.get(r) {
-                            self.send(q.conn, &json!({"event": "state", "request": r, "state": "loading"}));
-                        }
-                    }
                     if let Some(e) = self.engine.as_mut() {
                         e.phase = Phase::Loading;
                     }
+                    self.tell_loading();
                     self.loads += 1;
                     let t = self.cfg.load_timeout;
                     self.send_engine(Kind::Load, json!({"op": "load"}), t);
@@ -1150,7 +1178,8 @@ impl Core {
                     if let Some(e) = self.engine.as_mut() {
                         e.phase = Phase::Ready;
                     }
-                    let ids: Vec<String> = self.reqs.keys().cloned().collect();
+                    let ids: Vec<String> =
+                        self.reqs.iter().filter(|(_, q)| q.loading_told).map(|(r, _)| r.clone()).collect();
                     for r in ids {
                         if let Some(q) = self.reqs.get(&r) {
                             self.send(q.conn, &json!({"event": "state", "request": r, "state": "running"}));

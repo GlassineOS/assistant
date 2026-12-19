@@ -39,7 +39,12 @@ pub struct Config {
     pub step_grace: Duration,
     /// time allowed for the engine to load the model
     pub load_timeout: Duration,
+    /// where callers' process records are read; `/proc` always, except in test builds
     pub proc_root: PathBuf,
+    /// test builds only: more sockets, each with the process (of `proc_root`) its callers are
+    /// taken for
+    #[cfg(feature = "test-hooks")]
+    pub test_sockets: Vec<(PathBuf, i32)>,
     pub meminfo: PathBuf,
     pub psi: PathBuf,
     /// poll memory while the engine idles
@@ -74,6 +79,8 @@ impl Default for Config {
             step_grace: Duration::from_millis(2000),
             load_timeout: Duration::from_secs(120),
             proc_root: "/proc".into(),
+            #[cfg(feature = "test-hooks")]
+            test_sockets: Vec::new(),
             meminfo: "/proc/meminfo".into(),
             psi: "/proc/pressure/memory".into(),
             poll: Duration::from_secs(1),
@@ -125,7 +132,15 @@ impl Config {
                 "max_conversations_per_app" => c.max_conversations_per_app = v.as_u64().ok_or_else(bad)? as usize,
                 "step_grace_seconds" => c.step_grace = secs(v).ok_or_else(bad)?,
                 "load_timeout_seconds" => c.load_timeout = secs(v).ok_or_else(bad)?,
+                #[cfg(feature = "test-hooks")]
                 "proc_root" => c.proc_root = v.as_str().ok_or_else(bad)?.into(),
+                #[cfg(feature = "test-hooks")]
+                "test_sockets" => {
+                    let o = v.as_object().ok_or_else(bad)?;
+                    for (path, pid) in o {
+                        c.test_sockets.push((path.into(), pid.as_i64().ok_or_else(bad)? as i32));
+                    }
+                }
                 "meminfo" => c.meminfo = v.as_str().ok_or_else(bad)?.into(),
                 "psi" => c.psi = v.as_str().ok_or_else(bad)?.into(),
                 "poll_seconds" => c.poll = secs(v).ok_or_else(bad)?,

@@ -203,7 +203,9 @@ pub struct Handle {
 
 impl Handle {
     /// Another socket whose callers are all taken for process `fake_pid` of the proc root
-    /// (tests give each app of a test its own process directory).
+    /// (tests give each app of a test its own process directory). Test builds only: the
+    /// release service has no way to take a caller for anyone but itself (FR-001).
+    #[cfg(feature = "test-hooks")]
     pub fn listen_as(&mut self, path: &Path, fake_pid: i32) -> io::Result<()> {
         let l = bind(path)?.ok_or_else(|| io::Error::new(io::ErrorKind::AddrInUse, "in use"))?;
         self.paths.push(path.to_path_buf());
@@ -240,12 +242,15 @@ impl Handle {
     }
 }
 
-/// Starts the service on `socket`. `Ok(None)`: another service answers there.
+/// Starts the service on `socket`. In every build the callers of `socket` are the processes the
+/// operating system says they are. `Ok(None)`: another service answers there.
 pub fn start(cfg: Config, socket: &Path) -> io::Result<Option<Handle>> {
     let l = match bind(socket)? {
         Some(l) => l,
         None => return Ok(None),
     };
+    #[cfg(feature = "test-hooks")]
+    let test_sockets = cfg.test_sockets.clone();
     let (tx, rx) = channel();
     let sh = Arc::new(Shared {
         core: tx.clone(),
@@ -258,7 +263,13 @@ pub fn start(cfg: Config, socket: &Path) -> io::Result<Option<Handle>> {
     let j = std::thread::spawn(move || core.run());
     let sh2 = sh.clone();
     std::thread::spawn(move || accept_loop(sh2, l, None));
-    Ok(Some(Handle { sh, paths: vec![socket.to_path_buf()], core: Some(j) }))
+    #[allow(unused_mut)]
+    let mut handle = Handle { sh, paths: vec![socket.to_path_buf()], core: Some(j) };
+    #[cfg(feature = "test-hooks")]
+    for (path, pid) in test_sockets {
+        handle.listen_as(&path, pid)?;
+    }
+    Ok(Some(handle))
 }
 
 pub fn ready_line() -> Value {

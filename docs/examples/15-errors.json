@@ -1,0 +1,216 @@
+{
+  "title": "errors: every code of the interface, as a response or as the error event of a request that had started",
+  "lines": [
+    {
+      "from": "app",
+      "line": {
+        "id": 1,
+        "method": "conversation.turn",
+        "params": {
+          "conversation": "c1",
+          "input": {
+            "text": "hi"
+          },
+          "private": true
+        }
+      }
+    },
+    {
+      "from": "service",
+      "line": {
+        "id": 1,
+        "error": {
+          "code": "bad-request",
+          "message": "a conversation turn can't be private: the conversation is kept while it is open"
+        }
+      }
+    },
+    {
+      "from": "app",
+      "line": {
+        "id": 2,
+        "method": "request.stop",
+        "params": {
+          "request": "r999"
+        }
+      }
+    },
+    {
+      "from": "service",
+      "line": {
+        "id": 2,
+        "error": {
+          "code": "not-yours",
+          "message": "no request of yours with that id"
+        }
+      }
+    },
+    {
+      "from": "app",
+      "line": {
+        "id": 3,
+        "method": "request.start",
+        "params": {
+          "capability": "speak",
+          "input": {
+            "text": "Hi."
+          }
+        }
+      }
+    },
+    {
+      "from": "service",
+      "line": {
+        "id": 3,
+        "error": {
+          "code": "unsupported",
+          "message": "the installed model doesn't offer this capability"
+        }
+      }
+    },
+    {
+      "from": "app",
+      "line": {
+        "id": 4,
+        "method": "request.start",
+        "params": {
+          "capability": "answer",
+          "input": {
+            "text": "hi"
+          }
+        }
+      }
+    },
+    {
+      "from": "service",
+      "line": {
+        "id": 4,
+        "error": {
+          "code": "no-model",
+          "message": "no usable model is installed"
+        }
+      }
+    },
+    {
+      "from": "service",
+      "line": {
+        "id": null,
+        "error": {
+          "code": "too-large",
+          "message": "the request is larger than the system takes"
+        }
+      }
+    },
+    {
+      "from": "app",
+      "line": {
+        "id": 5,
+        "method": "request.start",
+        "params": {
+          "capability": "answer",
+          "input": {
+            "text": "hi"
+          }
+        }
+      }
+    },
+    {
+      "from": "service",
+      "line": {
+        "id": 5,
+        "error": {
+          "code": "busy",
+          "message": "too many requests of this app are running"
+        }
+      }
+    },
+    {
+      "from": "app",
+      "line": {
+        "id": 6,
+        "method": "request.start",
+        "params": {
+          "capability": "answer",
+          "input": {
+            "text": "hi"
+          }
+        }
+      }
+    },
+    {
+      "from": "service",
+      "line": {
+        "id": 6,
+        "result": {
+          "request": "r20",
+          "priority": "foreground"
+        }
+      }
+    },
+    {
+      "from": "service",
+      "line": {
+        "event": "error",
+        "request": "r20",
+        "error": {
+          "code": "unavailable",
+          "message": "the assistant's engine stopped"
+        }
+      }
+    },
+    {
+      "from": "app",
+      "line": {
+        "id": 7,
+        "method": "request.start",
+        "params": {
+          "capability": "answer",
+          "input": {
+            "text": "hi"
+          }
+        }
+      }
+    },
+    {
+      "from": "service",
+      "line": {
+        "id": 7,
+        "result": {
+          "request": "r21",
+          "priority": "foreground"
+        }
+      }
+    },
+    {
+      "from": "service",
+      "line": {
+        "event": "error",
+        "request": "r21",
+        "error": {
+          "code": "failed",
+          "message": "the engine failed"
+        }
+      }
+    },
+    {
+      "from": "service",
+      "line": {
+        "id": 8,
+        "error": {
+          "code": "unknown-method",
+          "message": "no method request.begin"
+        }
+      }
+    },
+    {
+      "from": "service",
+      "line": {
+        "id": 1,
+        "error": {
+          "code": "unknown-caller",
+          "message": "the system can't tell which app this is"
+        }
+      }
+    }
+  ]
+}

@@ -213,6 +213,12 @@ impl Client {
         Ok(Client { r: BufReader::new(s.try_clone()?), w: s, next: 1, events: VecDeque::new() })
     }
 
+    /// The longest a read waits for the service (`None`: for ever, the default). A read that
+    /// times out is an [`Error::Io`] of kind `WouldBlock` or `TimedOut`.
+    pub fn set_timeout(&self, d: Option<Duration>) -> io::Result<()> {
+        self.w.set_read_timeout(d)
+    }
+
     pub fn canceller(&self) -> io::Result<Canceller> {
         Ok(Canceller { w: self.w.try_clone()? })
     }

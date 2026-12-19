@@ -294,6 +294,41 @@ mod tests {
         assert_eq!(flatpak_app_name("[Application]\nname=\n"), None);
     }
 
+    // GlassineOS/search test_proc_resolver, plus the sandbox flag (fails closed)
+    #[test]
+    fn identity_from_a_proc_tree() {
+        let proc = std::env::temp_dir().join(format!("gas-ident-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&proc);
+        let put = |pid: i32, cgroup: &str, flatpak: Option<&str>| {
+            let d = proc.join(pid.to_string());
+            fs::create_dir_all(d.join("root")).unwrap();
+            fs::write(d.join("cgroup"), cgroup).unwrap();
+            if let Some(f) = flatpak {
+                fs::write(d.join("root/.flatpak-info"), f).unwrap();
+            }
+        };
+        // a sandbox: its record names the app, whatever the group says
+        put(10, "0::/user.slice/session-1.scope\n", Some("[Application]\nname=org.example.Boxed\n"));
+        put(11, "0::/a/app-org.example.Scoped-9.scope\n", None);
+        put(12, "0::/a/session-1.scope\n", None);
+        put(13, "0::/a/app-org.example.Liar-9.scope\n", Some("[Application]\nname=org.example.Boxed\n"));
+        // a sandbox with no usable name falls back to its group, and stays sandboxed
+        put(14, "0::/a/app-org.example.Nameless-9.scope\n", Some("[Application]\nname=not an id\n"));
+        // a record that can't be read is a sandbox too
+        put(15, "0::/a/app-org.example.Scoped-9.scope\n", None);
+        fs::create_dir_all(proc.join("15/root/.flatpak-info")).unwrap(); // a directory: unreadable as text
+        let id = |pid| identity(&proc, pid);
+        assert_eq!(id(10), Identity { app: Some("org.example.Boxed".into()), sandboxed: true });
+        assert_eq!(id(11), Identity { app: Some("org.example.Scoped".into()), sandboxed: false });
+        assert_eq!(id(12), Identity { app: None, sandboxed: false });
+        assert_eq!(id(13).app.as_deref(), Some("org.example.Boxed"));
+        assert_eq!(id(14), Identity { app: Some("org.example.Nameless".into()), sandboxed: true });
+        assert_eq!(id(15), Identity { app: Some("org.example.Scoped".into()), sandboxed: true });
+        // no such process: no id, and treated as sandboxed
+        assert_eq!(id(99), Identity { app: None, sandboxed: true });
+        let _ = fs::remove_dir_all(&proc);
+    }
+
     #[test]
     fn front_and_background() {
         assert!(in_front(Some("0::/user.slice/app-glassine-org.x.Y-1.scope\n")));

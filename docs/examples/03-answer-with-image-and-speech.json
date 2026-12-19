@@ -1,0 +1,71 @@
+{
+  "title": "answer: a prompt that combines text and an image, also spoken",
+  "lines": [
+    {
+      "from": "app",
+      "line": {
+        "id": 1,
+        "method": "request.start",
+        "params": {
+          "capability": "answer",
+          "input": {
+            "text": "What should I pack for this?",
+            "images": [
+              {
+                "format": "png",
+                "data": "iVBORy4uLi4="
+              }
+            ]
+          },
+          "options": {
+            "speak": true,
+            "voice": "voice-2"
+          }
+        }
+      }
+    },
+    {
+      "from": "service",
+      "line": {
+        "id": 1,
+        "result": {
+          "request": "r2",
+          "priority": "foreground"
+        }
+      }
+    },
+    {
+      "from": "service",
+      "line": {
+        "event": "piece",
+        "request": "r2",
+        "index": 0,
+        "kind": "text",
+        "text": "Take a rain jacket."
+      }
+    },
+    {
+      "from": "service",
+      "line": {
+        "event": "piece",
+        "request": "r2",
+        "index": 1,
+        "kind": "audio",
+        "format": "pcm_s16le",
+        "rate": 22050,
+        "channels": 1,
+        "data": "AAEAAQABAAEAAQABAAEAAQ==",
+        "text": "Take a rain jacket."
+      }
+    },
+    {
+      "from": "service",
+      "line": {
+        "event": "end",
+        "request": "r2",
+        "reason": "finished",
+        "compute_ms": 2210
+      }
+    }
+  ]
+}

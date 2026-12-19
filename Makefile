@@ -15,13 +15,17 @@ build:
 fmt:
 	$(CARGO) fmt --all
 
+# The integration tests need the service built with `test-hooks` (a fake proc root for the
+# apps of a test); no target that installs or releases builds with it.
+TESTFEATURES = --features glassine-assistant-service/test-hooks
+
 check:
 	$(CARGO) fmt --all --check
-	$(CARGO) clippy --workspace --all-targets --locked -- -D warnings
-	$(CARGO) test --workspace --locked
+	$(CARGO) clippy --workspace --all-targets --locked $(TESTFEATURES) -- -D warnings
+	$(CARGO) test --workspace --locked $(TESTFEATURES)
 
 test:
-	$(CARGO) test --workspace --locked
+	$(CARGO) test --workspace --locked $(TESTFEATURES)
 
 # binaries to $(PREFIX)/bin and $(PREFIX)/libexec/glassine-assistant, data to
 # $(PREFIX)/share/glassine/assistant, the session bus service file to $(PREFIX)/share/dbus-1/services

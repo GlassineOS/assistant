@@ -1,0 +1,133 @@
+{
+  "title": "conversation: turns the service keeps ready, and one it had to drop",
+  "lines": [
+    {
+      "from": "app",
+      "line": {
+        "id": 1,
+        "method": "conversation.open",
+        "params": {
+          "instruction": "Answer in one sentence."
+        }
+      }
+    },
+    {
+      "from": "service",
+      "line": {
+        "id": 1,
+        "result": {
+          "conversation": "c12"
+        }
+      }
+    },
+    {
+      "from": "app",
+      "line": {
+        "id": 2,
+        "method": "conversation.turn",
+        "params": {
+          "conversation": "c12",
+          "input": {
+            "text": "Name a river in Germany."
+          },
+          "bounds": {
+            "max_chars": 200
+          }
+        }
+      }
+    },
+    {
+      "from": "service",
+      "line": {
+        "id": 2,
+        "result": {
+          "request": "r13",
+          "priority": "foreground"
+        }
+      }
+    },
+    {
+      "from": "service",
+      "line": {
+        "event": "piece",
+        "request": "r13",
+        "index": 0,
+        "kind": "text",
+        "text": "The Rhine."
+      }
+    },
+    {
+      "from": "service",
+      "line": {
+        "event": "end",
+        "request": "r13",
+        "reason": "finished",
+        "compute_ms": 280
+      }
+    },
+    {
+      "from": "service",
+      "line": {
+        "event": "conversation.dropped",
+        "conversation": "c12"
+      }
+    },
+    {
+      "from": "app",
+      "line": {
+        "id": 3,
+        "method": "conversation.turn",
+        "params": {
+          "conversation": "c12",
+          "input": {
+            "text": "And another?"
+          }
+        }
+      }
+    },
+    {
+      "from": "service",
+      "line": {
+        "id": 3,
+        "error": {
+          "code": "not-yours",
+          "message": "no conversation of yours with that id"
+        }
+      }
+    },
+    {
+      "from": "app",
+      "line": {
+        "id": 4,
+        "method": "conversation.open",
+        "params": {}
+      }
+    },
+    {
+      "from": "service",
+      "line": {
+        "id": 4,
+        "result": {
+          "conversation": "c14"
+        }
+      }
+    },
+    {
+      "from": "app",
+      "line": {
+        "id": 5,
+        "method": "conversation.close",
+        "params": {
+          "conversation": "c14"
+        }
+      }
+    },
+    {
+      "from": "service",
+      "line": {
+        "id": 5,
+        "result": {}
+      }
+    }
+  ]
+}

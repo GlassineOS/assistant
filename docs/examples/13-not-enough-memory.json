@@ -1,0 +1,28 @@
+{
+  "title": "not-enough-memory: the model can't be loaded now; nothing was started",
+  "lines": [
+    {
+      "from": "app",
+      "line": {
+        "id": 1,
+        "method": "request.start",
+        "params": {
+          "capability": "answer",
+          "input": {
+            "text": "hi"
+          }
+        }
+      }
+    },
+    {
+      "from": "service",
+      "line": {
+        "id": 1,
+        "error": {
+          "code": "not-enough-memory",
+          "message": "the assistant can't start now: there is not enough free memory"
+        }
+      }
+    }
+  ]
+}

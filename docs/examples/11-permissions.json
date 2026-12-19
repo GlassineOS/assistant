@@ -1,0 +1,75 @@
+{
+  "title": "permissions: what the person decided for this app, and the refusals that follow",
+  "lines": [
+    {
+      "from": "app",
+      "line": {
+        "id": 1,
+        "method": "permission.get",
+        "params": {}
+      }
+    },
+    {
+      "from": "service",
+      "line": {
+        "id": 1,
+        "result": {
+          "use": "refused",
+          "background": "unasked"
+        }
+      }
+    },
+    {
+      "from": "app",
+      "line": {
+        "id": 2,
+        "method": "request.start",
+        "params": {
+          "capability": "answer",
+          "input": {
+            "text": "hi"
+          }
+        }
+      }
+    },
+    {
+      "from": "service",
+      "line": {
+        "id": 2,
+        "error": {
+          "code": "not-allowed",
+          "message": "the person doesn't let this app use the assistant",
+          "permission": "use",
+          "state": "refused"
+        }
+      }
+    },
+    {
+      "from": "app",
+      "line": {
+        "id": 3,
+        "method": "request.start",
+        "params": {
+          "capability": "describe",
+          "input": {
+            "image": {
+              "data": "YWJj"
+            }
+          }
+        }
+      }
+    },
+    {
+      "from": "service",
+      "line": {
+        "id": 3,
+        "error": {
+          "code": "not-allowed",
+          "message": "the person doesn't let this app use the assistant",
+          "permission": "use",
+          "state": "refused"
+        }
+      }
+    }
+  ]
+}
