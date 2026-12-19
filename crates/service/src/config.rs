@@ -186,4 +186,13 @@ mod tests {
         assert!(Config::from_json(&json!({"nope": 1})).is_err());
         assert!(Config::from_json(&json!({"idle_seconds": "x"})).is_err());
     }
+
+    // FR-001: no installed build can be told to take a caller for another process
+    #[cfg(not(feature = "test-hooks"))]
+    #[test]
+    fn the_release_build_has_no_fake_proc() {
+        assert!(Config::from_json(&json!({"proc_root": "/tmp/x"})).is_err());
+        assert!(Config::from_json(&json!({"test_sockets": {"/tmp/s": 1}})).is_err());
+        assert_eq!(Config::default().proc_root, std::path::PathBuf::from("/proc"));
+    }
 }

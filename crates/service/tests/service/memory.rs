@@ -102,7 +102,11 @@ fn the_engine_is_kept_while_it_computes_however_short_memory_is() {
     let mut it = c.pieces(&r);
     it.next().unwrap().unwrap(); // it is loaded and computing
     env.set_mem_available(0);
-    let n = 1 + it.by_ref().map(|p| p.unwrap()).count();
+    let mut n = 1;
+    for p in it.by_ref() {
+        p.unwrap();
+        n += 1;
+    }
     assert_eq!((it.reason(), n), (Some("finished"), 40));
     // and when it is done and nothing computes, it goes
     wait_until("the engine is released", 3.0, || env.engine()["running"] == false);

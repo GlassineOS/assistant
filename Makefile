@@ -5,7 +5,7 @@ PREFIX ?= /usr
 DESTDIR ?=
 IMAGE ?= glassine-assistant-dev
 
-.PHONY: all check fmt build test install docker-image docker-check
+.PHONY: all check fmt build test install install-stub docker-image docker-check
 
 all: build
 
@@ -23,19 +23,31 @@ check:
 	$(CARGO) fmt --all --check
 	$(CARGO) clippy --workspace --all-targets --locked $(TESTFEATURES) -- -D warnings
 	$(CARGO) test --workspace --locked $(TESTFEATURES)
+	# the build that is installed has no test hooks: its configuration refuses the keys
+	$(CARGO) test -p glassine-assistant-service --lib --locked
 
 test:
 	$(CARGO) test --workspace --locked $(TESTFEATURES)
 
-# binaries to $(PREFIX)/bin and $(PREFIX)/libexec/glassine-assistant, data to
-# $(PREFIX)/share/glassine/assistant, the session bus service file to $(PREFIX)/share/dbus-1/services
+# binaries to $(PREFIX)/bin, data to $(PREFIX)/share/glassine/assistant, docs to
+# $(PREFIX)/share/doc/glassine-assistant, the session bus service file to
+# $(PREFIX)/share/dbus-1/services. The release build has no `test-hooks`. The stub engine is
+# not installed: the real engine is a package of its own (`engine_command`); `install-stub` is
+# for a test image only.
 install: build
 	install -Dm755 target/release/glassine-assistant-service $(DESTDIR)$(PREFIX)/bin/glassine-assistant-service
 	install -Dm755 target/release/glassine-assistant $(DESTDIR)$(PREFIX)/bin/glassine-assistant
-	install -Dm755 target/release/glassine-assistant-engine-stub $(DESTDIR)$(PREFIX)/libexec/glassine-assistant/engine-stub
 	install -Dm644 data/system-apps $(DESTDIR)$(PREFIX)/share/glassine/assistant/system-apps
 	install -Dm644 data/org.glassine.Assistant1.service $(DESTDIR)$(PREFIX)/share/dbus-1/services/org.glassine.Assistant1.service
 	install -Dm644 docs/service.schema.json $(DESTDIR)$(PREFIX)/share/glassine/assistant/service.schema.json
+	install -Dm644 docs/engine.schema.json $(DESTDIR)$(PREFIX)/share/glassine/assistant/engine.schema.json
+	install -Dm644 docs/service.md $(DESTDIR)$(PREFIX)/share/doc/glassine-assistant/service.md
+	install -Dm644 docs/engine.md $(DESTDIR)$(PREFIX)/share/doc/glassine-assistant/engine.md
+	for f in docs/examples/*.json; do install -Dm644 $$f $(DESTDIR)$(PREFIX)/share/doc/glassine-assistant/examples/$$(basename $$f); done
+	install -Dm644 LICENSE $(DESTDIR)$(PREFIX)/share/licenses/glassine-assistant/LICENSE
+
+install-stub: build
+	install -Dm755 target/release/glassine-assistant-engine-stub $(DESTDIR)$(PREFIX)/libexec/glassine-assistant/engine-stub
 
 docker-image:
 	docker build -q -t $(IMAGE) -f tools/dev.Dockerfile tools
