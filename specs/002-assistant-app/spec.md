@@ -17,8 +17,8 @@ The app has no private way into the service. It uses the public interface exactl
 third-party app would, so what it can do, any app can, and every gap the app finds is a gap in
 the interface.
 
-On an e-ink screen, text that is written word by word costs refreshes and ghosts. The app
-shows answers as they are produced, but in steps the screen handles well.
+On an e-ink screen every redraw costs. The app shows answers as they are produced, redrawing
+only what changed, and leaves pacing the screen's updates to the display.
 
 ## User scenarios
 
@@ -68,10 +68,9 @@ apps), and keeps the question so the person can send it again with one tap.
   three can be mixed in one question.
 - **FR-003**: Images: the person can add photos, screenshots and document pages through the
   system's dialogs. The app never reads the screen or files by itself.
-- **FR-004**: Answers are shown as they are produced, in steps that suit e-ink: only the changed
-  lines redrawn, no full-screen refresh during an answer, and updates no more often than
-  [NEEDS CLARIFICATION: the update rate for text; the e-ink side defines none yet that an app can
-  rely on].
+- **FR-004**: Answers are shown as they are produced, growing by whole words, with only the
+  changed lines redrawn and no full-screen refresh asked for during an answer. How often the
+  screen shows the changes is the display's concern, not the app's.
 - **FR-005**: Answers can be read aloud: on request per answer, or always for spoken questions
   (a setting). Reading aloud follows the language of the answer.
 - **FR-006**: Every running answer, transcription and reading aloud can be stopped with one tap,
@@ -102,7 +101,6 @@ apps), and keeps the question so the person can send it again with one tap.
 | Assistant service interface | consumed | 1 | spec 001 |
 | Handwriting for apps (pen interface) | consumed | 1 | GlassineOS/handwriting spec 004 |
 | File, screenshot and share dialogs | consumed (the system's portals) | — | — |
-| E-ink text update rate | consumed | [NEEDS CLARIFICATION: none specified] | GlassineOS/epd |
 
 ## Device scope and risk
 
@@ -134,7 +132,7 @@ answer.
 
 - **SC-001**: A spoken question gets its first written words within 6 s of the person letting
   go, with the model loaded, on the slowest supported device.
-- **SC-002**: During an answer the screen shows no full-screen refresh, and text updates come no
-  more often than FR-004 allows, measured by the display's update log.
+- **SC-002**: During an answer the screen shows no full-screen refresh, and redraws touch only
+  the lines that changed, measured by the display's update log.
 - **SC-003**: The app itself, without the model, uses less memory than any other app the system
   ships with a text view.
