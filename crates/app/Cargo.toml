@@ -1,0 +1,25 @@
+[package]
+name = "glassine-assistant-app"
+version = "0.1.0"
+description = "The GlassineOS assistant app: a conversation with the on-device model (spec 002)"
+license = "GPL-2.0-or-later"
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+
+[dependencies]
+glassine-assistant-client = { path = "../client" }
+glassine-ui = { git = "https://github.com/GlassineOS/ui", rev = "b717f2f5ee0094de87a1f083198d0171f9d96812" }
+cairo-rs = { version = "0.22", features = ["png"] }
+smithay-client-toolkit = "0.20"
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "unstable", "staging"] }
+serde_json = "1"
+
+[lib]
+name = "glassine_assistant_app"
+path = "src/lib.rs"
+
+[[bin]]
+name = "glassine-assistant-app"
+path = "src/main.rs"
