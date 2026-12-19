@@ -127,7 +127,7 @@ pub enum Action {
     Mic,
     Image,
     Screenshot,
-    /// the setting: read the answers of spoken questions aloud
+    /// the setting: read every answer aloud
     Aloud,
     /// the pen's writing goes into the question
     PenUse,
@@ -178,7 +178,7 @@ pub struct Compose {
     pub listening: bool,
     /// a plain-words note about a device (no microphone, a dialog that failed)
     pub notice: Option<String>,
-    /// the setting: read the answers of spoken questions aloud
+    /// the setting: read every answer aloud
     pub aloud: bool,
 }
 

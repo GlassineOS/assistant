@@ -71,8 +71,8 @@ apps), and keeps the question so the person can send it again with one tap.
 - **FR-004**: Answers are shown as they are produced, growing by whole words, with only the
   changed lines redrawn and no full-screen refresh asked for during an answer. How often the
   screen shows the changes is the display's concern, not the app's.
-- **FR-005**: Answers can be read aloud: on request per answer, or always for spoken questions
-  (a setting). Reading aloud follows the language of the answer.
+- **FR-005**: Answers can be read aloud: on request per answer, or every answer as it is
+  given (a setting, off by default). Reading aloud follows the language of the answer.
 - **FR-006**: Every running answer, transcription and reading aloud can be stopped with one tap,
   and stops at once.
 - **FR-007**: Conversations are kept on the device by the app, in the person's own data, only if

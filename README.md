@@ -44,8 +44,7 @@ the text is shown with its candidates and sent on "Use" or Send), spoken (push t
 becomes the question), and with an image ("Image" opens the system's file chooser, "Screenshot"
 the system's screenshot dialog, both through xdg-desktop-portal; the app never reads a file or
 the screen itself). Answers grow by whole words with only the changed lines redrawn; each answer
-has "Read aloud" (and "Aloud: on|off" in the bar reads the answers to spoken questions by
-default); Stop silences at once and cancels at the service. Every refusal and device error is
+has "Read aloud" (and "Aloud: on|off" in the bar reads every answer aloud, off by default); Stop silences at once and cancels at the service. Every refusal and device error is
 plain words. Sound goes through PipeWire (libpipewire, "Microphone" source, "Speaker" sink; the
 defaults of the session). Not there yet: kept conversations, copy and share (FR-007, FR-011). It
 needs `libglassine-ui`, cairo, pango, wayland, libxkbcommon and libpipewire at run time, and

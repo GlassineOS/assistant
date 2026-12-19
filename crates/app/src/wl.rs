@@ -339,7 +339,7 @@ impl App {
         let images = std::mem::take(&mut self.images);
         self.chat.ask_with(&text, images.iter().map(|p| p.thumb.clone()).collect());
         self.last_images = images.clone();
-        let _ = self.cmd.send(Cmd::Ask(Question { text, images, aloud: false }));
+        let _ = self.cmd.send(Cmd::Ask(Question { text, images, aloud: self.settings.aloud }));
         self.job = Job::Answer;
         self.input.clear();
         self.follow = true;
