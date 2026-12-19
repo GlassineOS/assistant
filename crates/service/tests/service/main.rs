@@ -9,6 +9,7 @@
 //! of 20 ms the tests allow 200 ms (`STOP_WITHIN`).
 
 mod access;
+mod engine;
 mod harness;
 mod memory;
 mod scheduling;

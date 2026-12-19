@@ -148,11 +148,11 @@
         "label": {"type": "string", "description": "a name for the app to show; it never decides access"}
       },
       "allOf": [
-        {"if": {"properties": {"capability": {"const": "answer"}}}, "then": {"required": ["input"], "properties": {"input": {"$ref": "#/$defs/answerInput"}}}},
+        {"if": {"properties": {"capability": {"const": "answer"}}}, "then": {"required": ["input"], "properties": {"input": {"$ref": "#/$defs/answerInput"}, "options": {"$ref": "#/$defs/answerOptions"}}}},
         {"if": {"properties": {"capability": {"const": "transform"}}}, "then": {"required": ["input", "options"], "properties": {"input": {"$ref": "#/$defs/textInput"}, "options": {"$ref": "#/$defs/transformOptions"}}}},
-        {"if": {"properties": {"capability": {"const": "transcribe"}}}, "then": {"required": ["input"], "properties": {"input": {"$ref": "#/$defs/transcribeInput"}}}},
-        {"if": {"properties": {"capability": {"const": "speak"}}}, "then": {"required": ["input"], "properties": {"input": {"$ref": "#/$defs/textInput"}}}},
-        {"if": {"properties": {"capability": {"const": "describe"}}}, "then": {"required": ["input"], "properties": {"input": {"$ref": "#/$defs/describeInput"}}}}
+        {"if": {"properties": {"capability": {"const": "transcribe"}}}, "then": {"required": ["input"], "properties": {"input": {"$ref": "#/$defs/transcribeInput"}, "options": {"$ref": "#/$defs/transcribeOptions"}}}},
+        {"if": {"properties": {"capability": {"const": "speak"}}}, "then": {"required": ["input"], "properties": {"input": {"$ref": "#/$defs/textInput"}, "options": {"$ref": "#/$defs/speakOptions"}}}},
+        {"if": {"properties": {"capability": {"const": "describe"}}}, "then": {"required": ["input"], "properties": {"input": {"$ref": "#/$defs/describeInput"}, "options": {"$ref": "#/$defs/describeOptions"}}}}
       ]
     },
     "audioData": {
@@ -169,6 +169,18 @@
       "required": ["data"],
       "properties": {"format": {"type": "string", "description": "png, jpeg ..."}, "data": {"$ref": "#/$defs/base64"}}
     },
+    "answerOptions": {"type": "object", "properties": {
+      "speak": {"type": "boolean", "description": "also answer with speech: audio pieces after the text"},
+      "voice": {"type": "string", "description": "a voice id of hello's voices, for the speech"}}},
+    "transcribeOptions": {"type": "object", "properties": {
+      "language": {"type": "string", "description": "the language spoken, when the app knows it; else the model finds it"}}},
+    "speakOptions": {"type": "object", "properties": {
+      "voice": {"type": "string", "description": "a voice id of hello's voices"},
+      "language": {"type": "string"},
+      "output": {"enum": ["audio", "play"], "description": "audio: audio pieces sentence by sentence (the default); play: the service plays it through the person's audio output and sends played pieces"}}},
+    "describeOptions": {"type": "object", "properties": {
+      "task": {"enum": ["describe", "read"], "description": "describe: what the image shows (the default); read: the text written in it"},
+      "question": {"type": "string", "description": "an answer to a question about the image instead"}}},
     "textInput": {"type": "object", "required": ["text"], "properties": {"text": {"type": "string"}}},
     "answerInput": {
       "type": "object",

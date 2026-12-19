@@ -30,6 +30,20 @@ engine
 The engine is started **without** the model loaded and holds no model until it is told to
 (`load`). It is started for `hello` alone as well, so it must start fast and small.
 
+Rules on the wire, for an implementer who has only this page:
+
+- Each line is one complete JSON object, written compactly with no raw newline inside (a
+  newline in a string is the escape `\n`), then `\n`. Flush after every line.
+- stdout carries messages and nothing else (no banner, no logging); a stray byte is a
+  broken contract and the front treats the engine as crashed. Logging goes to stderr.
+- The engine sends **nothing of its own accord**: every line it writes is the reply to the one
+  message in flight, with the same `id`. It does not start with a greeting.
+- Numbers are JSON numbers; `id` is an integer the engine returns unchanged. Unknown fields in
+  a message are ignored; unknown values of known fields (an `op` it does not know) are answered
+  with the error `bad-request`.
+- The engine is single threaded as far as the contract goes: it may use as many threads as it
+  likes to compute inside one message, but it answers one message before it reads the next.
+
 ## Lock step
 
 The front sends **one message and waits for its reply** before it sends the next. Every message
@@ -40,7 +54,10 @@ either
 - `{"id": N, "error": {"code": "...", "message": "..."}}`.
 
 The error `code` is one of `bad-request`, `unsupported`, `no-model`, `out-of-memory`, `busy`,
-`failed`. The front never passes the engine's `message` on to an app (it could name the model);
+`failed`. What the front tells the app for each: `bad-request` (`bad-request`), `unsupported`
+(`unsupported`), `no-model` (`no-model`), `out-of-memory` (`not-enough-memory`), `busy` (`busy`),
+anything else (`failed`). An error in reply to `begin`, `input` or `step` **ends that request**
+(the engine lets go of it); an error in reply to `hello` or `load` ends the engine. The front never passes the engine's `message` on to an app (it could name the model);
 it tells the app a fixed sentence for the code. An engine that sends a line that is not a reply
 to the message in flight, or that is not JSON, is treated as crashed.
 
@@ -62,7 +79,8 @@ engine as `stop` after the step in flight): `max_step_ms` is the stated stop tim
 engine keeps its steps short (about 100 to 200 ms; one decoding batch, one sentence of speech,
 one chunk of audio).
 
-`load` is not bound by `max_step_ms`: the front allows it `load_timeout_seconds` (120 s).
+`hello` and `load` are not bound by `max_step_ms`: the front allows each `load_timeout_seconds`
+(120 s).
 `begin` must be quick: it registers the request and does not compute.
 
 ## Messages from the front
@@ -170,8 +188,7 @@ The front forwards the pieces to the app as they come and makes the order betwee
 Streamed audio for a request begun with `stream: true` (FR-012: "worked on while it arrives").
 `audio` is base64 of raw audio in the format the request said (`input.audio.format`, and `rate`);
 `last` says no more follows. The engine works on what it has in the following steps: partial
-transcriptions as `partial` pieces, then the final `text` once `last` is in. It may answer with
-errors `bad-request` (the request takes no streamed audio).
+transcriptions as `partial` pieces, then the final `text` once `last` is in. It answers `bad-request` when the request takes no streamed audio (see Steps in detail).
 
 ### `stop`
 
@@ -194,6 +211,86 @@ Let go of a conversation's kept state (the app closed it). Unknown ids are `ok`.
 
 A conversation the engine must give up on its own (memory, FR-017) is reported in the `dropped`
 list of any later reply; the front tells the app, which can send the earlier turns again.
+
+### What `begin` carries, by capability
+
+`input` and `options` are what the app sent (docs/service.md, Capabilities), unchanged; the
+engine reads these fields and ignores the rest:
+
+| `capability` | `input` | `options` |
+|---|---|---|
+| `answer` | `text`; `images`: `[{format, data}]`; `audio`: `{format, rate, data}` (at least one) | `speak` (bool: also produce `audio` pieces), `voice` |
+| `transform` | `text` | `transformation` (`summarize`, `shorten`, `bullets`, `fix`, `rewrite`, `translate`, `free`), `language` (`translate`), `tone` (`rewrite`), `instruction` (`free`) |
+| `transcribe` | `audio`: `{format, rate, data}`, or `{format, rate, stream: true}` and then `input` messages | `language` |
+| `speak` | `text` | `voice`, `language`, `output` (`audio` or `play`) |
+| `describe` | `image`: `{format, data}` | `task` (`describe` or `read`), `question` |
+
+`input.audio.format` is `pcm_s16le` (little-endian signed 16-bit, mono, at `rate`) or a
+container the engine reads (`wav`, `ogg`, ...); an engine that can't read a format answers
+`bad-request`. The front has already checked that the capability, and the input and output
+kinds the request uses, are in the engine's `hello`; the engine checks the rest of the content.
+
+## Steps in detail
+
+A request's life in the engine: `begin`, then `step` until a reply says `done` (or the front
+sends `stop`, or the request fails).
+
+- A `step` reply is `{"id": N, "ok": true, "pieces": [...], "state": "more" | "input" | "done"}`;
+  `reason` goes with `done`. `pieces` (a list, empty when nothing was made) and `state` are always there.
+- After `done` (and after any error) the engine has already forgotten the request: a later
+  `step` or `input` for it is `bad-request`; a later `stop` is `ok`.
+- The front does not send `step` to a request that last said `input` until its next `input`
+  message has been answered, and it steps requests in whatever interleaving the scheduler
+  chooses: a request's state lives entirely in the engine, between steps.
+- Pieces of one request are delivered in the order of the replies and, inside a reply, in the
+  order of the list. The front numbers them. Text is cut on the front's side at `max_chars`
+  (the engine should stop there as well, with `done` and `reason: "length"`).
+- A `text` piece is a **continuation**: the app concatenates them. They may split anywhere,
+  also inside a word (a token at a time is typical), and must be valid UTF-8 pieces (never half
+  a character). An answer's text is exactly the words the model confirmed: with a speed-up such as
+  speculative decoding the engine sends a word only once the model itself has accepted it
+  (spec 001 FR-023); nothing a draft guessed and the model did not confirm is ever sent.
+- For `transcribe` the `partial` pieces are provisional and are replaced as a whole by the next
+  `partial` or by the final `text` (sent once, with `done`, when `last` has been seen).
+- For `speak` with `options.output` `audio`, one `audio` piece per sentence, in order, each
+  with the sentence's text in `text`; with `play` one `played` piece per sentence, sent after
+  that sentence has been played. For `answer` with `options.speak`, the `text` pieces come
+  first and the `audio` pieces after them.
+- A piece of a `kind` not in the table below is dropped by the front.
+- `max_step_ms` is a promise: a step that can't finish in it returns with `more` (and fewer or no
+  pieces) instead.
+
+### Streamed audio
+
+For `begin` with `"stream": true`, `input` carries audio chunks: base64 of raw audio of the
+`format` and `rate` given in `begin`'s `input.audio`, in order, any size (at most a few seconds
+each). The engine answers `input` at once (it queues the audio) and works on it in the
+`step`s that follow: `more` while it has work, `input` when it has consumed everything it has and
+waits for more. After a chunk with `"last": true` the engine finishes: the final `text` and
+`done` with `finished`. A chunk after `last`, or for a request that is not streamed, is
+`bad-request`.
+
+## An example session
+
+```
+front → {"op":"hello","id":1,"version":1}
+engine→ {"id":1,"ok":true,"version":1,"capabilities":[...],"languages":[...],"voices":[...],"max_request_bytes":8388608,"max_parallel":4,"max_step_ms":200}
+front → {"op":"load","id":2}
+engine→ {"id":2,"ok":true}
+front → {"op":"begin","id":3,"request":"r1","capability":"answer","input":{"text":"Hi"},"options":{},"bounds":{},"stream":false}
+engine→ {"id":3,"ok":true}
+front → {"op":"begin","id":4,"request":"r2","capability":"transform","input":{"text":"Guten Tag."},"options":{"transformation":"translate","language":"en"},"bounds":{},"stream":false}
+engine→ {"id":4,"ok":true}
+front → {"op":"step","id":5,"request":"r2"}
+engine→ {"id":5,"ok":true,"pieces":[{"kind":"text","text":"Good "}],"state":"more"}
+front → {"op":"step","id":6,"request":"r1"}
+engine→ {"id":6,"ok":true,"pieces":[{"kind":"text","text":"Hello"}],"state":"more"}
+front → {"op":"stop","id":7,"request":"r1"}
+engine→ {"id":7,"ok":true}
+front → {"op":"step","id":8,"request":"r2"}
+engine→ {"id":8,"ok":true,"pieces":[{"kind":"text","text":"day."}],"state":"done","reason":"finished"}
+front closes the engine's stdin; the engine exits with status 0
+```
 
 ## Result pieces
 
