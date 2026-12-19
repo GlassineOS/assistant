@@ -1,7 +1,7 @@
 # Feature Specification: The assistant service
 
 **Feature Branch**: `001-assistant-service`
-**Status**: Draft
+**Status**: Accepted 2026-12-19
 **Input**: One local service that holds a multimodal language model for the whole system and
 offers it to the operating system and to any app, including sandboxed third-party apps,
 through one public, versioned interface: answering, transforming text, transcribing speech,

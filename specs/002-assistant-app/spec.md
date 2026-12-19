@@ -1,7 +1,7 @@
 # Feature Specification: The assistant app
 
 **Feature Branch**: `002-assistant-app`
-**Status**: Draft
+**Status**: Accepted 2026-12-19
 **Input**: An app where the person talks with the assistant: asking by typing, writing with
 the pen or speaking, showing it an image, and getting the answer written and, if they want,
 spoken; with conversations kept on the device under the person's control. Built only on the

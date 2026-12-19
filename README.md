@@ -25,7 +25,7 @@ the background.
 
 ## Status
 
-Specifications only: `specs/001-assistant-service` (the service and its interface) and
+Accepted specifications: `specs/001-assistant-service` (the service and its interface) and
 `specs/002-assistant-app`. Nothing is implemented yet.
 
 ## How this is made
