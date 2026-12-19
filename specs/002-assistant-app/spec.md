@@ -83,7 +83,7 @@ apps), and keeps the question so the person can send it again with one tap.
   restarted.
 - **FR-009**: The app speaks the person's language: its own text follows the system language, and
   the assistant answers in the language the person used unless they ask for another.
-- **FR-010**: Every refusal of the service (turned off, not enough memory, loading, stopped) is
+- **FR-010**: Every refusal of the service (permission refused, not enough memory, loading, stopped) is
   shown in plain words with what the person can do, never as an empty answer.
 - **FR-011**: The person can copy an answer, share it to another app through the system's share
   dialog, or insert it where they came from when the app was opened from another app.
@@ -132,8 +132,8 @@ answer.
 
 ## Success criteria
 
-- **SC-001**: A spoken question gets its first written words within [NEEDS CLARIFICATION:
-  target] of the person letting go, with the model loaded, on the slowest supported device.
+- **SC-001**: A spoken question gets its first written words within 6 s of the person letting
+  go, with the model loaded, on the slowest supported device.
 - **SC-002**: During an answer the screen shows no full-screen refresh, and text updates come no
   more often than FR-004 allows, measured by the display's update log.
 - **SC-003**: The app itself, without the model, uses less memory than any other app the system
