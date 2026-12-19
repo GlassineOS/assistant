@@ -1,0 +1,650 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Copy of GlassineOS/protocols glassine-handwriting-v1.xml (f59b8dd). The only change: the enum "result" is
+     named "report_result", because the Rust binding would name it Result and shadow std's. Enum names
+     are not on the wire; the protocol is the same. -->
+<protocol name="glassine_handwriting_v1">
+  <copyright>
+    SPDX-License-Identifier: GPL-2.0-or-later
+  </copyright>
+  <description summary="handwriting for an app's writing surface: raw and neat ink, text">
+    The pen interface of GlassineOS handwriting (GlassineOS/handwriting spec 004, and the
+    neat ink layer of spec 003). An app turns it on for a surface; the compositor then
+    passes each pen stroke written there to the app as a vector stroke when the pen lifts,
+    and, with the handwriting service behind it, the stroke's neatened version, readings
+    while the person writes and ranked candidates at a pause. The app reports what the
+    person did with a reading; that is the confirmation the person's samples learn from.
+
+    The compositor identifies the app (its sandbox's application id, or the program it
+    runs), never the app itself, and sends the service only what the surface turned on:
+    nothing with both neatening and text off, nothing at all for a private field. The pen's
+    preview on the panel stays the raw stroke (glassine_ink_v1); the app draws whichever
+    version it keeps with its next frame.
+
+    The same pen events still reach the app through the tablet protocol as before; this
+    interface adds the strokes as the compositor saw them, numbered, so that readings and
+    neatened strokes can name them.
+
+    Points are arrays of 6 int32 per point, in this order: x and y (wl_fixed, surface
+    coordinates, y down), the time (milliseconds, the tablet events' clock), the pressure
+    (0..65535, 0 when the tool reports none) and the tilt in x and y (wl_fixed, degrees from
+    the vertical, 0 when the tool reports none): the values the tablet protocol sends.
+    A stroke's points come in parts, so that no message outgrows the wire: zero or more
+    points events, each with at most 128 points, then the stroke or neat_stroke event that
+    ends them. Strings in events are at most 1024 bytes.
+
+    Version 2 adds writing regions (GlassineOS/handwriting spec 005): any number of
+    handwritten fields on one surface (glassine_handwriting_region_v1), each with its own
+    area, ruled lines, field type, languages, reading and neatening, whose reading is the
+    field's value. An app bound at version 1 never sees any of it and keeps the behaviour
+    above. Payloads that can outgrow a message (a value's text, the saved state, stroke
+    numbers, the outline of a word set in the person's font) travel as data parts of at
+    most 2048 bytes, gathered until the message that takes them.
+
+    Sizes: the compositor gives the service the px per millimetre of the output the pen
+    writes on (GlassineOS/handwriting spec 004 FR-017): from the output's physical size,
+    else from the person's setting for that output; without either the units stay the
+    pen's own and the service applies its documented default density.
+  </description>
+
+  <interface name="glassine_handwriting_manager_v1" version="2">
+    <description summary="handwriting surfaces">
+      On bind the compositor sends capabilities and the languages, then done; again
+      whenever they change (the service starts or stops, a letter model appears).
+    </description>
+
+    <request name="destroy" type="destructor"/>
+
+    <enum name="error">
+      <entry name="already_exists" value="0" summary="the surface has a handwriting object"/>
+    </enum>
+
+    <request name="get_handwriting">
+      <description summary="the pen interface for a surface">
+        At most one per wl_surface. It does not take the surface's ink areas
+        (glassine_ink_v1, one per surface): an app, or the GTK ink module, may set
+        those as before. A new object has neatening and text off and the whole surface
+        as its area: it passes on raw strokes only.
+      </description>
+      <arg name="id" type="new_id" interface="glassine_handwriting_v1"/>
+      <arg name="surface" type="object" interface="wl_surface"/>
+    </request>
+
+    <enum name="capability" bitfield="true">
+      <entry name="strokes" value="1" summary="raw strokes (always)"/>
+      <entry name="neaten" value="2" summary="neatened strokes (the service is there)"/>
+      <entry name="text" value="4" summary="readings and candidates (the service is there)"/>
+      <entry name="letters" value="8" summary="the person has a letter model: neatening pulls letters to it, not only the line"/>
+      <entry name="regions" value="16" since="2" summary="writing regions are read: values, candidates, gestures, word layout (the service is there and reads regions). Only sent to a manager bound at version 2 or later; without it regions still route raw strokes"/>
+    </enum>
+
+    <event name="capabilities">
+      <arg name="capabilities" type="uint" enum="capability"/>
+    </event>
+
+    <event name="language">
+      <description summary="a language that can be read, in the service's order"/>
+      <arg name="language" type="string" summary="a language tag, en, de"/>
+    </event>
+
+    <event name="done">
+      <description summary="the capabilities and languages above are complete"/>
+    </event>
+  </interface>
+
+  <interface name="glassine_handwriting_v1" version="2">
+    <description summary="the pen interface on one surface">
+      Choices take effect for strokes that start after them, except set_neaten, which
+      also neatens again the writing the surface holds (a change of strength without new
+      pen input). Strokes are numbered from 0 per object and never reused; clear empties
+      what the object holds without restarting the numbers.
+
+      From version 2 the object can hold writing regions (get_region). Once it has made one,
+      the object is in region mode for good: its own area, guides, choices, clear and report
+      no longer act, it sends no stroke, neat_stroke, reading or candidate events itself,
+      and every stroke goes to the region it starts in (glassine_handwriting_region_v1). A
+      stroke that starts outside every region is not delivered through this interface; the
+      tablet events still reach the app as before.
+    </description>
+
+    <request name="destroy" type="destructor">
+      <description summary="nothing more is sent; the service forgets the surface's ink"/>
+    </request>
+
+    <request name="set_area">
+      <description summary="where strokes count, in surface coordinates">
+        A stroke counts when it starts inside the region. The region is copied. Null: the
+        whole surface.
+      </description>
+      <arg name="region" type="object" interface="wl_region" allow-null="true"/>
+    </request>
+
+    <request name="set_guides">
+      <description summary="the area's ruled lines">
+        The lines the writing sits on: the first at y first (wl_fixed, surface coordinates),
+        the next ones every spacing below it. Neatening goes line by line; each stroke
+        belongs to the line it is written on, a descender reaching a little below its
+        guide. spacing 0 (the start): no guides, the lines are found from the writing.
+      </description>
+      <arg name="spacing" type="fixed"/>
+      <arg name="first" type="fixed"/>
+    </request>
+
+    <request name="set_neaten">
+      <description summary="neatening on or off, and its strength">
+        strength 0 to 1 (wl_fixed, clamped): 0 passes the raw strokes as neat strokes,
+        1 the neatest. Turning it on, or a new strength, neatens the writing held again.
+      </description>
+      <arg name="enabled" type="uint"/>
+      <arg name="strength" type="fixed"/>
+    </request>
+
+    <request name="set_text">
+      <description summary="readings and candidates on or off (off: none are made for this surface)"/>
+      <arg name="enabled" type="uint"/>
+    </request>
+
+    <enum name="purpose">
+      <entry name="normal" value="0" summary="prose"/>
+      <entry name="alpha" value="1"/>
+      <entry name="digits" value="2"/>
+      <entry name="number" value="3"/>
+      <entry name="phone" value="4"/>
+      <entry name="url" value="5"/>
+      <entry name="email" value="6"/>
+      <entry name="name" value="7"/>
+      <entry name="password" value="8" summary="private: nothing is sent to the service"/>
+      <entry name="pin" value="9" summary="private: nothing is sent to the service"/>
+      <entry name="date" value="10"/>
+      <entry name="time" value="11"/>
+      <entry name="datetime" value="12"/>
+      <entry name="terminal" value="13"/>
+    </enum>
+
+    <request name="set_context">
+      <description summary="the field the writing goes into">
+        purpose and hints as in zwp_text_input_v3 (the values are the same), the text
+        before and after the cursor (UTF-8, at most 4000 bytes each, the end nearest the
+        cursor kept), languages a comma-separated list in order (empty: the person's
+        setting). Takes effect for the next piece of writing (after clear or a report).
+      </description>
+      <arg name="purpose" type="uint" enum="purpose"/>
+      <arg name="hints" type="uint"/>
+      <arg name="before" type="string"/>
+      <arg name="after" type="string"/>
+      <arg name="languages" type="string"/>
+    </request>
+
+    <request name="clear">
+      <description summary="the app is done with the writing held: it is forgotten"/>
+    </request>
+
+    <enum name="action">
+      <entry name="picked" value="0" summary="the person picked candidate rank of the reading"/>
+      <entry name="accepted" value="1" summary="the person accepted the reading's best candidate"/>
+      <entry name="corrected" value="2" summary="the person corrected it to text"/>
+      <entry name="discarded" value="3" summary="the person threw the writing away"/>
+    </enum>
+
+    <request name="report">
+      <description summary="what the person did with a reading">
+        serial names the candidates (candidates_done). picked: rank is the candidate's
+        (0 best), text its text; accepted: rank 0; corrected: text is what the person
+        made of it; discarded: text empty. A pick, an acceptance or a correction stores
+        the raw strokes of that reading with the text as one of the person's samples,
+        when the person allows this app to learn and the field learns; the writing is then
+        forgotten as with clear. The answer is report_done.
+      </description>
+      <arg name="serial" type="uint"/>
+      <arg name="action" type="uint" enum="action"/>
+      <arg name="rank" type="uint"/>
+      <arg name="text" type="string"/>
+    </request>
+
+    <enum name="kind">
+      <entry name="raw" value="0" summary="for a stroke event"/>
+      <entry name="neat" value="1" summary="for a neat_stroke event"/>
+    </enum>
+
+    <event name="points">
+      <description summary="a part of a stroke's points">
+        At most 128 points (as in the protocol's description) of stroke stroke, in order;
+        the parts add up until the stroke (kind raw) or neat_stroke (kind neat) event of the
+        same stroke number. Parts of two strokes never interleave.
+      </description>
+      <arg name="stroke" type="uint"/>
+      <arg name="kind" type="uint" enum="kind"/>
+      <arg name="points" type="array"/>
+    </event>
+
+    <event name="stroke">
+      <description summary="a raw stroke, sent when the pen lifts">
+        Every stroke that starts in the area, as the tablet reported it: the points events
+        just before it. Sent by the compositor itself, without the service.
+      </description>
+      <arg name="stroke" type="uint"/>
+    </event>
+
+    <enum name="how">
+      <entry name="kept" value="0" summary="passed unchanged (drawing, a gesture, not read)"/>
+      <entry name="line" value="1" summary="line-level corrections only"/>
+      <entry name="pulled" value="2" summary="also pulled towards the person's letters"/>
+    </enum>
+
+    <event name="neat_stroke">
+      <description summary="the neatened version of a raw stroke">
+        Replaces raw stroke stroke (or its earlier neat_stroke): the points events just
+        before it, the same points with only x and y moved. Sent once the writing it belongs
+        to is read, and again when later strokes or a new strength change it.
+      </description>
+      <arg name="stroke" type="uint"/>
+      <arg name="how" type="uint" enum="how"/>
+    </event>
+
+    <event name="reading">
+      <description summary="a partial reading while the person writes (text on)">
+        The best reading of the strokes so far; a newer one replaces it. strokes: the
+        stroke numbers it covers (array of uint32), at most the last 512 of them.
+      </description>
+      <arg name="text" type="string"/>
+      <arg name="strokes" type="array"/>
+    </event>
+
+    <enum name="origin">
+      <entry name="ink" value="0" summary="the ink's own best reading"/>
+      <entry name="beam" value="1" summary="another reading of the ink"/>
+      <entry name="words" value="2" summary="a word of the list one edit from a reading"/>
+      <entry name="guided" value="3" summary="the search the words guided"/>
+    </enum>
+
+    <event name="candidate">
+      <description summary="one ranked candidate at a pause (text on)">
+        rank 0 is the best. fit 1 when a pick of it is stored as it is, 0 when it would be
+        checked and not pass. chars: per character of text, the strokes that make it, as
+        in the recognizer's reading (docs/recognizer.md ALIGN, with this object's stroke
+        numbers): entries separated by ";", each stroke N or N:A-B (points A to B); empty
+        when it would be longer than 1024 bytes.
+      </description>
+      <arg name="serial" type="uint"/>
+      <arg name="rank" type="uint"/>
+      <arg name="text" type="string"/>
+      <arg name="origin" type="uint" enum="origin"/>
+      <arg name="fit" type="uint"/>
+      <arg name="chars" type="string"/>
+    </event>
+
+    <event name="candidates_done">
+      <description summary="the candidates above (count of them) are complete">
+        serial names them in report. count 0: nothing could be read.
+      </description>
+      <arg name="serial" type="uint"/>
+      <arg name="count" type="uint"/>
+    </event>
+
+    <enum name="report_result">
+      <entry name="stored" value="0" summary="kept as a sample"/>
+      <entry name="not_kept" value="1" summary="nothing to keep: discarded, a field that doesn't learn, learning off, or the strokes didn't fit the text"/>
+      <entry name="not_allowed" value="2" summary="the person doesn't let this app learn (or hasn't been asked)"/>
+      <entry name="stale" value="3" summary="serial is not the newest candidates of this object"/>
+      <entry name="unavailable" value="4" summary="the service isn't there"/>
+    </enum>
+
+    <event name="report_done">
+      <arg name="serial" type="uint"/>
+      <arg name="result" type="uint" enum="report_result"/>
+    </event>
+    <enum name="error" since="2">
+      <entry name="region_name" value="0" summary="a live region of this object already has that name"/>
+    </enum>
+
+    <request name="get_region" since="2">
+      <description summary="a new writing region on the surface">
+        A handwritten field of its own, named by the app (UTF-8, at most 256 bytes, unique
+        among this object's live regions). It starts in the mode set_mode last gave all
+        regions (ink at first), with an empty rectangle (it takes no stroke until
+        set_rect), no clip, no guides, purpose normal, the person's languages, reading on,
+        neatening off, layer 0. The object enters region mode (above). A region costs the
+        handwriting service nothing until it holds writing.
+      </description>
+      <arg name="id" type="new_id" interface="glassine_handwriting_region_v1"/>
+      <arg name="name" type="string"/>
+    </request>
+
+    <enum name="mode" since="2">
+      <entry name="ink" value="0" summary="the field takes pen strokes"/>
+      <entry name="text" value="1" summary="the field is a text field the system's keyboard edits; it takes no pen strokes"/>
+    </enum>
+
+    <request name="set_mode" since="2">
+      <description summary="every region of the surface into a mode">
+        As glassine_handwriting_region_v1.set_mode on each live region, and the mode regions
+        made later start in.
+      </description>
+      <arg name="mode" type="uint" enum="mode"/>
+    </request>
+  </interface>
+
+  <interface name="glassine_handwriting_region_v1" version="2">
+    <description summary="a writing region: one handwritten field on a surface">
+      A field the person fills by hand (GlassineOS/handwriting spec 005). Its strokes, ruled
+      lines and word layout are in the region's own coordinates: x and y from the region's
+      top left corner (set_rect), so the app can move the region (a scroll, a new layout)
+      without anything in it changing, and a move or a resize never causes its writing to
+      be read again.
+
+      A stroke belongs, whole, to the region it starts in, wherever it ends, and is read
+      only there. Where regions overlap, the one with the highest layer gets it, and of
+      equal layers the one made last. A region in text mode takes no stroke (also not where
+      it covers another). A stroke still being written when its region is destroyed, or
+      its object or surface goes, is dropped: no event is sent for it.
+
+      A region where it takes strokes is also an ink area of its surface (glassine_ink_v1):
+      the panel shows the pen's raw stroke there while it is written, as fast as in any ink
+      area, with the brush of the surface's ink object when the app set one. The app
+      registers nothing for it. Like the stroke itself, the preview belongs to the stroke's
+      start: a stroke a region takes shows from its first point to its last, also where it
+      runs past the region's edge, as far as the surface's window is visible (not over
+      anything covering it); a stroke that starts where no region takes strokes shows no
+      preview, also where it crosses into a region. A surface whose object is in region
+      mode shows that preview only for strokes starting in its regions and in ink areas the
+      app set itself.
+
+      Strokes are numbered per region and never reused: live strokes from 0 up, each one
+      above the highest number the region has used or been handed back (restore). Points are as in the
+      protocol's description, in region coordinates, and come in points parts as there.
+
+      Every stroke is sent raw at pen-up (stroke), by the compositor itself, also with
+      reading off (a drawing area) and in a private field. With neatening on, neat_stroke
+      follows as on glassine_handwriting_v1. With reading on, the region has a value: its
+      text, sent whole whenever it changes, with which strokes make which word, the words
+      set in the person's font, the strokes that left the field and the saved state, all
+      ended by one value event. At a pause candidates follow.
+
+      Private fields (purpose password or pin, the hints hidden_text or sensitive_data):
+      nothing about the region reaches the handwriting service, no value, candidate,
+      gesture or neat stroke comes, reports answer not_kept; a region that becomes private
+      is forgotten by the service at once. Its raw strokes still come.
+
+      Data parts: data_part events gather, per kind, until the event that takes that kind
+      ends them (word, gone and gesture take strokes, set_word shape, value text and state,
+      candidate text); kinds a message doesn't take stay gathered for the next one that
+      does. add_data requests gather in the same way until the request that takes them
+      (edit and report text, restore text and state).
+    </description>
+
+    <request name="destroy" type="destructor">
+      <description summary="the field is gone">
+        The handwriting service forgets its writing at once, no event is sent for it
+        afterwards, and a stroke being written in it is dropped.
+      </description>
+    </request>
+
+    <request name="set_rect">
+      <description summary="where the region lies on the surface">
+        The region's top left corner on the surface and its size (wl_fixed, surface
+        coordinates). The region takes strokes that start inside this rectangle and inside
+        the clip. A move changes nothing else; a new size changes the region's writing area
+        for strokes that follow, and what it holds stays.
+      </description>
+      <arg name="x" type="fixed"/>
+      <arg name="y" type="fixed"/>
+      <arg name="width" type="fixed"/>
+      <arg name="height" type="fixed"/>
+    </request>
+
+    <request name="set_clip">
+      <description summary="where on the surface the region takes strokes">
+        A wl_region in surface coordinates, copied: the part of the region that is visible
+        (the rest scrolled out of view or covered). Null (the start): the whole rectangle.
+        Stated in surface coordinates, a viewport's clip stays the same while its content
+        scrolls.
+      </description>
+      <arg name="region" type="object" interface="wl_region" allow-null="true"/>
+    </request>
+
+    <request name="set_guides">
+      <description summary="the field's ruled lines, in region coordinates">
+        As glassine_handwriting_v1.set_guides, with first in region coordinates. A ruled
+        line is a size reference only for this region; a region never takes a line from
+        another. spacing 0: none.
+      </description>
+      <arg name="spacing" type="fixed"/>
+      <arg name="first" type="fixed"/>
+    </request>
+
+    <request name="set_context">
+      <description summary="the field's type and languages">
+        purpose and hints as in zwp_text_input_v3; languages a comma-separated list in order
+        (empty: the person's setting). Applies to writing that follows.
+      </description>
+      <arg name="purpose" type="uint" enum="glassine_handwriting_v1.purpose"/>
+      <arg name="hints" type="uint"/>
+      <arg name="languages" type="string"/>
+    </request>
+
+    <request name="set_reading">
+      <description summary="reading on or off">
+        Off: no value, candidates or gestures for writing that follows; the region still
+        gets its raw strokes (a drawing area), and neat strokes with neatening on.
+      </description>
+      <arg name="enabled" type="uint"/>
+    </request>
+
+    <request name="set_neaten">
+      <description summary="neatening on or off, and its strength">
+        As glassine_handwriting_v1.set_neaten; it also applies to the writing the region
+        holds.
+      </description>
+      <arg name="enabled" type="uint"/>
+      <arg name="strength" type="fixed"/>
+    </request>
+
+    <request name="set_layer">
+      <description summary="the stacking order: higher is on top (0 at the start)"/>
+      <arg name="layer" type="int"/>
+    </request>
+
+    <request name="set_mode">
+      <description summary="ink mode or text mode">
+        In text mode the region takes no pen strokes; the app shows its value as an
+        ordinary text field edited through the system's text input (zwp_text_input_v3) for
+        the region's field type and languages. Before going back to ink mode the app sends
+        the edited text with edit.
+      </description>
+      <arg name="mode" type="uint" enum="glassine_handwriting_v1.mode"/>
+    </request>
+
+    <enum name="data_kind">
+      <entry name="text" value="0" summary="UTF-8 text"/>
+      <entry name="state" value="1" summary="the saved state: opaque bytes the app keeps and hands back unchanged"/>
+      <entry name="strokes" value="2" summary="stroke numbers, uint32 each (events only)"/>
+      <entry name="shape" value="3" summary="a path in region coordinates (path_op), int32 each (events only)"/>
+    </enum>
+
+    <request name="add_data">
+      <description summary="a part of a text or a saved state for the next request taking it">
+        At most 2048 bytes a part; the parts of one kind add up until edit, report or
+        restore takes them. Text: at most 65536 bytes in all; state: at most 1 MiB.
+      </description>
+      <arg name="kind" type="uint" enum="data_kind"/>
+      <arg name="bytes" type="array"/>
+    </request>
+
+    <request name="edit">
+      <description summary="the person's text for the field, set by keyboard">
+        The text gathered in data parts (empty: none) becomes the region's value: a
+        correction of the words whose ink it changed. Unchanged words keep their ink,
+        edited and added ones are set in the person's font; a value event follows with the
+        word layout.
+      </description>
+    </request>
+
+    <request name="report">
+      <description summary="what the person did with the field's writing">
+        serial names a value (accepted: the value as it is; corrected: the text gathered in
+        data parts) or the candidates of one (picked: rank, 0 the best). It applies to the
+        writing that value was read from, never to writing added later, and the ink stays
+        the field's content. discarded is answered not_kept. The answer is report_done.
+      </description>
+      <arg name="serial" type="uint"/>
+      <arg name="action" type="uint" enum="glassine_handwriting_v1.action"/>
+      <arg name="rank" type="uint"/>
+    </request>
+
+    <request name="restore_points">
+      <description summary="a part of a stored stroke's points">
+        At most 128 points, in region coordinates, as in the protocol's description; the
+        parts add up until restore_stroke.
+      </description>
+      <arg name="points" type="array"/>
+    </request>
+
+    <request name="restore_stroke">
+      <description summary="a stored stroke, with its number">
+        The points gathered since the last restore_stroke are the stored stroke numbered
+        stroke (the number it had when the app kept it). It waits for restore.
+      </description>
+      <arg name="stroke" type="uint"/>
+    </request>
+
+    <request name="restore">
+      <description summary="hand back stored ink">
+        The region's writing is replaced by the stored strokes given since the last restore
+        (none: the region is emptied), with the value (text data parts) and the saved state
+        (state data parts) the app kept with them, or neither (strokes alone). The strokes
+        are read with the model the system has now; words the saved state names as
+        confirmed or edited stay as they are. A value event follows. No stroke event is
+        sent for stored strokes; neat_stroke is, with neatening on. A stroke number given
+        twice keeps the last.
+      </description>
+    </request>
+
+    <event name="points">
+      <description summary="a part of a stroke's points">
+        As glassine_handwriting_v1.points, in region coordinates.
+      </description>
+      <arg name="stroke" type="uint"/>
+      <arg name="kind" type="uint" enum="glassine_handwriting_v1.kind"/>
+      <arg name="points" type="array"/>
+    </event>
+
+    <event name="stroke">
+      <description summary="a raw stroke, sent when the pen lifts">
+        Every stroke that starts in the region, as the tablet reported it, in region
+        coordinates: the points events just before it.
+      </description>
+      <arg name="stroke" type="uint"/>
+    </event>
+
+    <event name="neat_stroke">
+      <description summary="the neatened version of a stroke">
+        As glassine_handwriting_v1.neat_stroke.
+      </description>
+      <arg name="stroke" type="uint"/>
+      <arg name="how" type="uint" enum="glassine_handwriting_v1.how"/>
+    </event>
+
+    <event name="data_part">
+      <description summary="a part of a payload for the next event taking it">
+        At most 2048 bytes a part, gathered per kind as in the interface's description.
+      </description>
+      <arg name="kind" type="uint" enum="data_kind"/>
+      <arg name="bytes" type="array"/>
+    </event>
+
+    <event name="word">
+      <description summary="a word of the value shown as the person's ink">
+        Part of the value serial: the bytes start to start + length of its text are this
+        word, made of the strokes gathered in strokes data. The app draws them moved by dx,
+        dy (wl_fixed, region coordinates; 0 unless an edited word before it on its line
+        changed width), raw or neat as the region's neatening has it.
+      </description>
+      <arg name="serial" type="uint"/>
+      <arg name="start" type="uint"/>
+      <arg name="length" type="uint"/>
+      <arg name="dx" type="fixed"/>
+      <arg name="dy" type="fixed"/>
+    </event>
+
+    <enum name="path_op">
+      <entry name="move" value="0" summary="x y"/>
+      <entry name="line" value="1" summary="x y"/>
+      <entry name="quad" value="2" summary="control x y, end x y"/>
+      <entry name="cubic" value="3" summary="two controls, end: six coordinates"/>
+      <entry name="close" value="4" summary="no coordinates"/>
+    </enum>
+
+    <event name="set_word">
+      <description summary="a word of the value set in the person's font">
+        Part of the value serial: the bytes start to start + length of its text are this
+        word, which has no ink (typed, or edited by keyboard). Its outline is the shape
+        gathered in shape data: path_op codes, each followed by its coordinates (wl_fixed,
+        region coordinates), filled with the non-zero rule. x, y, width, height: its box,
+        in region coordinates. The app draws it; it never needs the font itself.
+      </description>
+      <arg name="serial" type="uint"/>
+      <arg name="start" type="uint"/>
+      <arg name="length" type="uint"/>
+      <arg name="x" type="fixed"/>
+      <arg name="y" type="fixed"/>
+      <arg name="width" type="fixed"/>
+      <arg name="height" type="fixed"/>
+    </event>
+
+    <event name="gone">
+      <description summary="strokes that left the field for good">
+        Part of the value serial: the strokes gathered in strokes data were struck out,
+        replaced by an edit or made a gesture. They are no longer the region's; the app
+        stops drawing and keeping them.
+      </description>
+      <arg name="serial" type="uint"/>
+    </event>
+
+    <event name="value">
+      <description summary="the field's value, whole, with its layout">
+        Ends the value serial (it grows with each value of the region): its text is the
+        text gathered in data parts (lines separated by a newline, in reading order), its
+        saved state the state gathered. The word, set_word and gone events of serial just
+        before it, in the text's order, are its layout; together they are one update, drawn
+        in one go.
+      </description>
+      <arg name="serial" type="uint"/>
+    </event>
+
+    <event name="candidate">
+      <description summary="one ranked alternative for the value serial, at a pause">
+        Its text the text gathered in data parts. rank 0 is the best; origin and fit as on
+        glassine_handwriting_v1.candidate. A pick (report picked) becomes the value.
+      </description>
+      <arg name="serial" type="uint"/>
+      <arg name="rank" type="uint"/>
+      <arg name="origin" type="uint" enum="glassine_handwriting_v1.origin"/>
+      <arg name="fit" type="uint"/>
+    </event>
+
+    <event name="candidates_done">
+      <description summary="the candidates above (count of them) are complete"/>
+      <arg name="serial" type="uint"/>
+      <arg name="count" type="uint"/>
+    </event>
+
+    <enum name="gesture_kind">
+      <entry name="strike" value="0" summary="a strike-through: deletes the words it covers"/>
+      <entry name="scratch" value="1" summary="a scratch-out: deletes the words it covers"/>
+      <entry name="caret" value="2" summary="marks where the next writing is inserted"/>
+    </enum>
+
+    <event name="gesture">
+      <description summary="a gesture the person wrote in the field">
+        Made of the strokes gathered in strokes data; it acts only in this region and its
+        strokes are never part of the value. Its effect comes with the value serial.
+      </description>
+      <arg name="serial" type="uint"/>
+      <arg name="gesture" type="uint" enum="gesture_kind"/>
+    </event>
+
+    <event name="report_done">
+      <arg name="serial" type="uint"/>
+      <arg name="result" type="uint" enum="glassine_handwriting_v1.report_result"/>
+    </event>
+  </interface>
+</protocol>

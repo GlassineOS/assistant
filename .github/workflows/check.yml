@@ -23,5 +23,5 @@ jobs:
       # make check: rustfmt, clippy -D warnings, the unit and integration tests
       - name: make check
         run: |
-          docker run --user "$(id -u):$(id -g)" -v "$PWD:/w" -w /w \
-            -e HOME=/tmp -e CARGO_HOME=/w/.cargo-home glassine-assistant-dev make check
+          docker run --user "$(id -u):$(id -g)" -v "$PWD:/w" -w /w -v /etc/passwd:/etc/passwd:ro \
+            -e GLASSINE_REQUIRE_BUS=1 -e HOME=/tmp -e CARGO_HOME=/w/.cargo-home glassine-assistant-dev make check

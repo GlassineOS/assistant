@@ -35,16 +35,25 @@ fork, submodule `engine/llama.cpp`): answer, transform, transcribe, describe and
 LFM3-Omni model.
 
 The assistant app (`crates/app`, `glassine-assistant-app`, desktop entry
-`data/org.glassine.Assistant.desktop`) is a first version: a Wayland window drawn with the
-GlassineOS UI library (`GlassineOS/ui`, the Rust binding) in the person's voice, typed questions
-(touch, the on-screen keyboard through `zwp_text_input_v3`, or a keyboard), answers that grow by
-whole words with only the changed lines redrawn, Stop, "New", the loading state, and a plain
-message for every error of the service. Not there yet: pen and spoken questions, images, reading
-aloud, kept conversations, copy and share (spec 002 FR-002, 003, 005, 007, 011). It needs
-`libglassine-ui`, cairo, pango, wayland and libxkbcommon at run time. `make docker-check` builds
-the library into the image; the PNGs of the main view's states are written to
-`target/tmp/png` by `cargo test -p glassine-assistant-app` (`GLASSINE_ASSISTANT_PNG_DIR`
-chooses the folder).
+`data/org.glassine.Assistant.desktop`) is a Wayland window drawn with the GlassineOS UI library
+(`GlassineOS/ui`, the Rust binding) in the person's voice. It takes a question four ways, which
+mix in one question: typed (touch, the on-screen keyboard through `zwp_text_input_v3`, or a
+keyboard), written with the pen (the system's handwriting interface, `glassine-handwriting-v1`;
+the text is shown with its candidates and sent on "Use" or Send), spoken (push to talk: hold
+"Hold to talk", release to send; the recording is transcribed by the service and the transcript
+becomes the question), and with an image ("Image" opens the system's file chooser, "Screenshot"
+the system's screenshot dialog, both through xdg-desktop-portal; the app never reads a file or
+the screen itself). Answers grow by whole words with only the changed lines redrawn; each answer
+has "Read aloud" (and "Aloud: on|off" in the bar reads every answer aloud, off by default); Stop silences at once and cancels at the service. Every refusal and device error is
+plain words. Sound goes through PipeWire (libpipewire, "Microphone" source, "Speaker" sink; the
+defaults of the session). Not there yet: kept conversations, copy and share (FR-007, FR-011). It
+needs `libglassine-ui`, cairo, pango, wayland, libxkbcommon and libpipewire at run time, and
+xdg-desktop-portal on the session bus for images. `make docker-check` builds the library into the
+image; the PNGs of the states are written to `target/tmp/png` by `cargo test -p
+glassine-assistant-app` (`GLASSINE_ASSISTANT_PNG_DIR` chooses the folder). `tools/live/` runs the
+real app on a headless sway against a fake service, a mock portal and a real PipeWire (null
+sink) and takes screenshots; `crates/app/tests/pipewire.rs` (ignored by default) tests the sound
+paths the same way.
 
 - `docs/service.md`: the interface for app developers (permissions, methods, events, errors,
   the Flatpak permission, starting, memory); schema `docs/service.schema.json`, examples

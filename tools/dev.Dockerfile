@@ -6,6 +6,7 @@ FROM rust:1.99-alpine3.24
 RUN apk add --no-cache musl-dev make dbus git build-base pkgconf cmake samurai linux-headers \
         cairo-dev pango-dev librsvg-dev glib-dev fontconfig-dev wayland-dev libxkbcommon-dev \
         font-dejavu adwaita-icon-theme \
+        pipewire-dev clang-dev clang-libclang \
     && rustup component add rustfmt clippy
 # the same commit as the glassine-ui dependency in crates/app/Cargo.toml
 ARG UI_REF=b717f2f5ee0094de87a1f083198d0171f9d96812

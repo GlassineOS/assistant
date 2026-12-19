@@ -370,9 +370,14 @@ impl Client {
     }
 
     pub fn conversation_turn(&mut self, conversation: &str, text: &str, o: &Options) -> Result<Request> {
+        self.conversation_turn_input(conversation, json!({"text": text}), o)
+    }
+
+    /// A turn with a full `input` (`text`, `images`, `audio` as in docs/service.md).
+    pub fn conversation_turn_input(&mut self, conversation: &str, input: Value, o: &Options) -> Result<Request> {
         let r = self.call(
             "conversation.turn",
-            json!({"conversation": conversation, "input": {"text": text}, "options": o.options, "bounds": o.bounds}),
+            json!({"conversation": conversation, "input": input, "options": o.options, "bounds": o.bounds}),
         )?;
         Ok(Request { id: r["request"].as_str().ok_or_else(|| Error::Protocol("no request id".into()))?.to_string() })
     }
