@@ -1,0 +1,1061 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+#include "engine.hpp"
+
+#include "audio.hpp"
+#include "base64.hpp"
+
+#include "chat.h"
+#include "common.h"
+#include "llama.h"
+#include "log.h"
+#include "mtmd-helper.h"
+#include "mtmd.h"
+#include "sampling.h"
+
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <cstdio>
+#include <cstdlib>
+#include <deque>
+#include <functional>
+#include <map>
+#include <optional>
+#include <mutex>
+#include <set>
+#include <thread>
+#include <unistd.h>
+
+using Clock = std::chrono::steady_clock;
+static double ms_since(Clock::time_point t) { return std::chrono::duration<double, std::milli>(Clock::now() - t).count(); }
+
+static bool verbose() { static bool v = std::getenv("GLASSINE_ENGINE_VERBOSE") != nullptr; return v; }
+#define VLOG(...) do { if (verbose()) { std::fprintf(stderr, "engine: " __VA_ARGS__); std::fputc('\n', stderr); } } while (0)
+
+static void llama_log(enum ggml_log_level level, const char * text, void *) {
+    if (verbose() || level == GGML_LOG_LEVEL_ERROR) { std::fputs(text, stderr); }
+}
+
+struct EngineError {
+    std::string code, message;
+};
+
+static json err_reply(int64_t id, const std::string & code, const std::string & message) {
+    return {{"id", id}, {"error", {{"code", code}, {"message", message}}}};
+}
+
+// one decoded piece of binary input
+struct Blob {
+    std::string format;
+    int rate = 0;
+    std::vector<uint8_t> data;
+};
+
+struct Slot {
+    bool busy = false;          // a request is working in it
+    std::string conv;           // the conversation it keeps, empty = none
+    std::vector<common_chat_msg> history;  // turns of the conversation, without the system message
+    std::string kv_text;        // the prompt text the sequence holds (what the model has seen)
+    llama_pos n_past = 0;
+    uint64_t last_use = 0;
+    bool drop_when_free = false;
+};
+
+enum class St { New, Prefill, Generate, Speak, Finished };
+
+struct Request {
+    std::string id, cap, conv, instruction;
+    json options = json::object(), bounds = json::object();
+    std::string text;
+    std::vector<Blob> images;
+    Blob audio;                       // transcribe / answer audio; a stream accumulates here
+    bool has_audio = false;
+    bool stream = false, last_seen = false;
+    int slot = -1;
+    St st = St::New;
+    std::atomic<bool> cancelled{false};
+
+    // prompt
+    std::vector<common_chat_msg> msgs;   // system (if any) and the user turn, history is added from the slot
+    common_chat_msg user_msg;
+    std::string full_prompt;
+    int n_prompt_tokens = 0;
+    double prefill_ms = 0;
+
+    // job result
+    std::optional<EngineError> job_err;
+    json job_piece;                   // an audio piece made by a speech job
+    bool job_stop_speech = false;
+
+    // generation
+    common_sampler * smpl = nullptr;
+    llama_token pending = LLAMA_TOKEN_NULL;
+    std::string reply, held, tagbuf;
+    bool at_start = true;
+    int n_gen = 0;
+    size_t chars_out = 0, max_chars = 0;
+    double gen_ms = 0;
+    std::string reason = "finished";
+
+    // speech
+    bool speak = false;
+    std::string voice, lang;
+    std::vector<std::string> sentences;
+    size_t next_sentence = 0;
+    double seconds_out = 0, max_seconds = 0;
+
+    ~Request() { if (smpl) { common_sampler_free(smpl); } }
+};
+
+// The model writes its (empty) thinking as literal tags: they are not part of the answer. Tags are
+// removed wherever they come, also when split across tokens; the answer starts at its first word.
+static std::string filter_tags(Request & r, const std::string & in, bool final_) {
+    static const std::string OPEN = "<think>", CLOSE = "</think>";
+    r.tagbuf += in;
+    std::string out;
+    while (!r.tagbuf.empty()) {
+        size_t p = r.tagbuf.find('<');
+        if (p == std::string::npos) { out += r.tagbuf; r.tagbuf.clear(); break; }
+        out += r.tagbuf.substr(0, p);
+        r.tagbuf.erase(0, p);
+        if (r.tagbuf.compare(0, OPEN.size(), OPEN) == 0) { r.tagbuf.erase(0, OPEN.size()); }
+        else if (r.tagbuf.compare(0, CLOSE.size(), CLOSE) == 0) { r.tagbuf.erase(0, CLOSE.size()); }
+        else if (!final_ && (OPEN.compare(0, r.tagbuf.size(), r.tagbuf) == 0 || CLOSE.compare(0, r.tagbuf.size(), r.tagbuf) == 0)) { break; }
+        else { out += '<'; r.tagbuf.erase(0, 1); }
+    }
+    if (r.at_start) {
+        size_t a = out.find_first_not_of(" \t\r\n");
+        out = a == std::string::npos ? std::string() : out.substr(a);
+        if (!out.empty()) { r.at_start = false; }
+    }
+    return out;
+}
+
+struct EngineImpl {
+    Manifest mf;
+    bool have_manifest;
+    std::string manifest_error;
+    bool loaded = false;
+
+    llama_model * model = nullptr;
+    llama_context * lctx = nullptr;
+    llama_context * lctx_tts = nullptr;
+    mtmd_context * mc_vision = nullptr, * mc_audio = nullptr, * mc_speech = nullptr;
+    common_chat_templates_ptr tmpls;
+    mtmd_helper::gen_audio gen;
+    common_sampler * tts_smpl = nullptr;
+    const llama_vocab * vocab = nullptr;
+    int n_slots = 0;
+    std::vector<Slot> slots;
+    uint64_t tick = 0;
+    std::atomic<bool> abort_flag{false};
+
+    std::map<std::string, std::shared_ptr<Request>> reqs;
+    std::vector<std::string> dropped;
+
+    // the one background job (prefill, speech): compute that cannot be cut into steps
+    std::thread worker;
+    std::shared_ptr<Request> job_req;
+    bool job_active = false;
+    std::mutex mu;
+    std::condition_variable cv;
+    bool job_finished = false;
+
+    EngineImpl(Manifest m, bool ok, std::string e) : mf(std::move(m)), have_manifest(ok), manifest_error(std::move(e)) {
+        if (have_manifest) {
+            // an encoder that is not there is a capability that is not offered
+            for (std::string * p : {&mf.vision, &mf.audio_in, &mf.speech_out}) {
+                if (!p->empty() && access(p->c_str(), R_OK) != 0) { p->clear(); }
+            }
+        }
+    }
+    ~EngineImpl() {
+        abort_flag = true;
+        if (worker.joinable()) { worker.join(); }
+        reqs.clear();
+        if (tts_smpl) { common_sampler_free(tts_smpl); }
+        gen.ctx.reset();
+        if (mc_vision) { mtmd_free(mc_vision); }
+        if (mc_audio) { mtmd_free(mc_audio); }
+        if (mc_speech) { mtmd_free(mc_speech); }
+        if (lctx_tts) { llama_free(lctx_tts); }
+        if (lctx) { llama_free(lctx); }
+        if (model) { llama_model_free(model); }
+    }
+
+    bool offers(const std::string & cap) const {
+        if (!have_manifest || !mf.has(cap)) { return false; }
+        if (cap == "answer" || cap == "transform") { return true; }
+        if (cap == "transcribe") { return !mf.audio_in.empty(); }
+        if (cap == "describe") { return !mf.vision.empty(); }
+        if (cap == "speak") { return !mf.speech_out.empty(); }
+        return false;
+    }
+
+    // ---- hello / load -------------------------------------------------------------------
+
+    json hello(int64_t id) {
+        std::string err;
+        if (!have_manifest) { return err_reply(id, "no-model", manifest_error); }
+        if (access(mf.text_model.c_str(), R_OK) != 0) { return err_reply(id, "no-model", "the model file is missing"); }
+        json caps = json::array();
+        auto add = [&](const char * n, json in, json out) { caps.push_back({{"name", n}, {"inputs", in}, {"outputs", out}}); };
+        if (offers("answer")) {
+            json in = {"text"}, out = {"text"};
+            if (!mf.vision.empty()) { in.push_back("image"); }
+            if (!mf.audio_in.empty()) { in.push_back("audio"); }
+            if (!mf.speech_out.empty()) { out.push_back("audio"); }
+            add("answer", in, out);
+        }
+        if (offers("transform")) { add("transform", {"text"}, {"text"}); }
+        if (offers("transcribe")) { add("transcribe", {"audio"}, {"text"}); }
+        if (offers("speak")) { add("speak", {"text"}, {"audio"}); }
+        if (offers("describe")) { add("describe", {"image", "text"}, {"text"}); }
+        json langs = json::array(), voices = json::array();
+        for (auto & l : mf.languages) { langs.push_back({{"code", l.code}, {"quality", l.quality}}); }
+        if (offers("speak") || offers("answer")) {
+            for (auto & v : mf.voices) { voices.push_back({{"id", v.id}, {"language", v.language}, {"fast", v.fast}}); }
+        }
+        if (!offers("speak")) { voices = json::array(); }
+        json r = {{"id", id}, {"ok", true}, {"version", 1}, {"capabilities", caps}, {"languages", langs},
+                  {"voices", voices}, {"max_request_bytes", mf.max_request_bytes}, {"max_parallel", mf.max_parallel},
+                  {"max_step_ms", mf.max_step_ms}};
+        if (mf.memory_bytes) { r["memory_bytes"] = mf.memory_bytes; }
+        return r;
+    }
+
+    json load(int64_t id) {
+        if (!have_manifest) { return err_reply(id, "no-model", manifest_error); }
+        if (loaded) { return {{"id", id}, {"ok", true}}; }
+        if (access(mf.text_model.c_str(), R_OK) != 0) { return err_reply(id, "no-model", "the model file is missing"); }
+        auto t0 = Clock::now();
+        llama_log_set(llama_log, nullptr);
+        mtmd_helper_log_set(llama_log, nullptr);
+        llama_backend_init();
+
+        llama_model_params mp = llama_model_default_params();
+        model = llama_model_load_from_file(mf.text_model.c_str(), mp);
+        if (!model) { return err_reply(id, "failed", "the model did not load"); }
+        vocab = llama_model_get_vocab(model);
+
+        n_slots = mf.max_parallel + mf.max_conversations;
+        slots.assign(n_slots, Slot());
+        llama_context_params cp = llama_context_default_params();
+        cp.n_ctx = (uint32_t) (n_slots * mf.context_tokens);
+        cp.n_batch = 512;
+        cp.n_ubatch = 512;
+        cp.n_seq_max = (uint32_t) n_slots;
+        cp.n_threads = mf.threads;
+        cp.n_threads_batch = mf.threads;
+        cp.kv_unified = false;
+        lctx = llama_init_from_model(model, cp);
+        if (!lctx) { return err_reply(id, "out-of-memory", "no context"); }
+        llama_set_abort_callback(lctx, [](void * p) { return ((std::atomic<bool> *) p)->load(); }, &abort_flag);
+
+        tmpls = common_chat_templates_init(model, "");
+        if (!tmpls) { return err_reply(id, "failed", "the model has no chat template"); }
+
+        mtmd_context_params mp2 = mtmd_context_params_default();
+        mp2.use_gpu = false;
+        mp2.n_threads = mf.threads;
+        mp2.warmup = false;
+        mp2.print_timings = false;
+        if (mf.image_max_tokens > 0) { mp2.image_max_tokens = mf.image_max_tokens; }
+        auto init_enc = [&](const std::string & path, mtmd_context *& out) -> bool {
+            if (path.empty()) { return true; }
+            out = mtmd_init_from_file(path.c_str(), model, mp2);
+            return out != nullptr;
+        };
+        if (!init_enc(mf.vision, mc_vision) || !init_enc(mf.audio_in, mc_audio)) {
+            return err_reply(id, "failed", "an encoder did not load");
+        }
+        if (!mf.speech_out.empty()) {
+            if (!init_enc(mf.speech_out, mc_speech) || mtmd_gen_audio_get_info(mc_speech).type == MTMD_GEN_AUDIO_TYPE_NONE) {
+                return err_reply(id, "failed", "the voice file did not load");
+            }
+            llama_context_params tp = llama_context_default_params();
+            tp.n_ctx = 2048;
+            tp.n_batch = 512;
+            tp.n_ubatch = 512;
+            tp.n_seq_max = 1;
+            tp.n_threads = mf.threads;
+            tp.n_threads_batch = mf.threads;
+            tp.embeddings = true;
+            lctx_tts = llama_init_from_model(model, tp);
+            if (!lctx_tts) { return err_reply(id, "out-of-memory", "no speech context"); }
+            llama_set_abort_callback(lctx_tts, [](void * p) { return ((std::atomic<bool> *) p)->load(); }, &abort_flag);
+            gen.init(lctx_tts, mc_speech);
+            if (!gen.valid()) { return err_reply(id, "failed", "the speech pipeline did not start"); }
+            common_params_sampling sp;
+            tts_smpl = common_sampler_init(model, sp);
+        }
+        loaded = true;
+        VLOG("loaded in %.0f ms: %d slots x %d tokens, %d threads, vision=%d audio=%d speech=%d", ms_since(t0), n_slots,
+             mf.context_tokens, mf.threads, mc_vision != nullptr, mc_audio != nullptr, mc_speech != nullptr);
+        return {{"id", id}, {"ok", true}};
+    }
+
+    // ---- slots --------------------------------------------------------------------------
+
+    void clear_seq(int s) {
+        llama_memory_seq_rm(llama_get_memory(lctx), s, -1, -1);
+        Slot & sl = slots[s];
+        sl.history.clear();
+        sl.kv_text.clear();
+        sl.n_past = 0;
+    }
+
+    void forget_conversation(int s, bool report) {
+        Slot & sl = slots[s];
+        if (report && !sl.conv.empty()) { dropped.push_back(sl.conv); }
+        sl.conv.clear();
+        clear_seq(s);
+    }
+
+    // a slot for a request: its conversation's, a free one, or the least recently used idle conversation's
+    int acquire_slot(const std::string & conv) {
+        if (!conv.empty()) {
+            for (int i = 0; i < n_slots; i++) {
+                if (slots[i].conv == conv) { return slots[i].busy ? -2 : i; }
+            }
+        }
+        int best = -1;
+        for (int i = 0; i < n_slots; i++) {
+            if (!slots[i].busy && slots[i].conv.empty()) { return i; }
+        }
+        for (int i = 0; i < n_slots; i++) {
+            if (!slots[i].busy && (best < 0 || slots[i].last_use < slots[best].last_use)) { best = i; }
+        }
+        if (best >= 0) { forget_conversation(best, true); }
+        return best;
+    }
+
+    void release_slot(Request & r, bool keep_conversation) {
+        if (r.slot < 0) { return; }
+        Slot & sl = slots[r.slot];
+        sl.busy = false;
+        sl.last_use = ++tick;
+        if (!keep_conversation || r.conv.empty() || sl.drop_when_free || sl.conv != r.conv) {
+            sl.drop_when_free = false;
+            sl.conv.clear();
+            clear_seq(r.slot);
+        }
+        r.slot = -1;
+    }
+
+    // ---- jobs ---------------------------------------------------------------------------
+
+    void start_job(std::shared_ptr<Request> r, std::function<void()> fn) {
+        if (worker.joinable()) { worker.join(); }
+        {
+            std::lock_guard<std::mutex> g(mu);
+            job_active = true;
+            job_finished = false;
+            job_req = r;
+        }
+        worker = std::thread([this, fn = std::move(fn)]() {
+            try { fn(); } catch (const EngineError & e) {
+                std::lock_guard<std::mutex> g(mu);
+                if (job_req) { job_req->job_err = e; }
+            } catch (const std::exception & e) {
+                std::lock_guard<std::mutex> g(mu);
+                if (job_req) { job_req->job_err = EngineError{"failed", e.what()}; }
+            }
+            std::lock_guard<std::mutex> g(mu);
+            job_finished = true;
+            cv.notify_all();
+        });
+    }
+
+    // waits up to ms for the job to end; true when it has
+    bool wait_job(int ms) {
+        std::unique_lock<std::mutex> g(mu);
+        cv.wait_for(g, std::chrono::milliseconds(ms), [&] { return job_finished; });
+        return job_finished;
+    }
+
+    // joins a finished job; for a request that was stopped meanwhile, cleans up after it
+    void reap() {
+        bool fin;
+        { std::lock_guard<std::mutex> g(mu); fin = job_active && job_finished; }
+        if (!fin) { return; }
+        worker.join();
+        std::shared_ptr<Request> r;
+        { std::lock_guard<std::mutex> g(mu); r = job_req; job_req.reset(); job_active = false; }
+        abort_flag = false;
+        if (r && r->cancelled) { finish_cancelled(*r, true); }
+    }
+
+    // a stopped request: let go of what it held. A conversation turn that never finished leaves
+    // the sequence in an unknown state (the recurrent layers cannot be rolled back), so the
+    // conversation is given up and reported.
+    void finish_cancelled(Request & r, bool job_was_running) {
+        if (r.slot >= 0) {
+            bool keep = false;
+            if (!r.conv.empty()) {
+                if (r.st == St::Generate && !job_was_running) {
+                    // every token the app saw is in the sequence: the turn up to there is history
+                    Slot & sl = slots[r.slot];
+                    common_chat_msg a;
+                    a.role = "assistant";
+                    a.content = r.reply;
+                    sl.history.push_back(r.user_msg);
+                    sl.history.push_back(a);
+                    sl.kv_text = r.full_prompt + r.reply;
+                    keep = true;
+                } else {
+                    dropped.push_back(r.conv);
+                }
+            }
+            if (!keep) { slots[r.slot].conv.clear(); }
+            release_slot(r, keep);
+        }
+        r.st = St::Finished;
+    }
+
+    // ---- begin --------------------------------------------------------------------------
+
+    static bool get_blob(const json & o, Blob & b, bool need_data, std::string & why) {
+        if (!o.is_object()) { why = "not an object"; return false; }
+        b.format = o.value("format", std::string());
+        b.rate = o.contains("rate") && o["rate"].is_number_integer() ? o["rate"].get<int>() : 0;
+        if (b.format.empty()) { why = "no format"; return false; }
+        if (need_data) {
+            if (!o.contains("data") || !o["data"].is_string() || !b64_decode(o["data"].get_ref<const std::string &>(), b.data) || b.data.empty()) {
+                why = "no valid data";
+                return false;
+            }
+        }
+        return true;
+    }
+
+    json begin(int64_t id, const json & m) {
+        if (!loaded) { return err_reply(id, "no-model", "not loaded"); }
+        if (!m.contains("request") || !m["request"].is_string() || !m.contains("capability") || !m["capability"].is_string()) {
+            return err_reply(id, "bad-request", "request and capability are needed");
+        }
+        auto r = std::make_shared<Request>();
+        r->id = m["request"];
+        r->cap = m["capability"];
+        if (reqs.count(r->id)) { return err_reply(id, "bad-request", "request exists"); }
+        if ((int) reqs.size() >= mf.max_parallel) { return err_reply(id, "busy", "too many requests"); }
+        if (!offers(r->cap)) { return err_reply(id, "unsupported", "capability"); }
+        json in = m.value("input", json::object());
+        if (!in.is_object()) { return err_reply(id, "bad-request", "input"); }
+        r->options = m.contains("options") && m["options"].is_object() ? m["options"] : json::object();
+        r->bounds = m.contains("bounds") && m["bounds"].is_object() ? m["bounds"] : json::object();
+        r->stream = m.value("stream", false);
+        r->conv = m.contains("conversation") && m["conversation"].is_string() ? m["conversation"].get<std::string>() : "";
+        r->instruction = m.contains("instruction") && m["instruction"].is_string() ? m["instruction"].get<std::string>() : "";
+        if (r->bounds.contains("max_chars") && r->bounds["max_chars"].is_number()) { r->max_chars = (size_t) r->bounds["max_chars"].get<double>(); }
+        if (r->bounds.contains("max_seconds") && r->bounds["max_seconds"].is_number()) { r->max_seconds = r->bounds["max_seconds"].get<double>(); }
+        if (in.contains("text") && in["text"].is_string()) { r->text = in["text"]; }
+        std::string why;
+        auto bad = [&](const std::string & w) { return err_reply(id, "bad-request", w); };
+
+        if (r->cap == "answer" || r->cap == "describe" || r->cap == "transcribe") {
+            if (r->cap == "answer" && in.contains("images")) {
+                if (!in["images"].is_array()) { return bad("images"); }
+                for (auto & im : in["images"]) {
+                    Blob b;
+                    if (!get_blob(im, b, true, why)) { return bad("image: " + why); }
+                    r->images.push_back(std::move(b));
+                }
+            }
+            if (r->cap == "describe") {
+                Blob b;
+                if (!in.contains("image") || !get_blob(in["image"], b, true, why)) { return bad("image: " + why); }
+                r->images.push_back(std::move(b));
+            }
+            if ((r->cap == "answer" && in.contains("audio")) || r->cap == "transcribe") {
+                if (!in.contains("audio")) { return bad("audio"); }
+                const json & a = in["audio"];
+                bool streamed = r->cap == "transcribe" && r->stream;
+                if (!get_blob(a, r->audio, !streamed, why)) { return bad("audio: " + why); }
+                if (r->audio.format == "pcm_s16le" && r->audio.rate <= 0) { return bad("audio: no rate"); }
+                if (streamed && r->audio.format != "pcm_s16le") { return bad("streamed audio must be pcm_s16le"); }
+                r->has_audio = true;
+            } else if (r->stream) {
+                return bad("only transcribe takes a stream");
+            }
+            if (!r->images.empty() && !mc_vision) { return err_reply(id, "unsupported", "image input"); }
+            if (r->has_audio && !mc_audio) { return err_reply(id, "unsupported", "audio input"); }
+            if (!r->images.empty() && r->has_audio) { return err_reply(id, "unsupported", "image and audio together"); }
+            if (r->cap == "answer" && r->text.empty() && r->images.empty() && !r->has_audio) { return bad("nothing to answer"); }
+            if (r->cap == "answer") {
+                r->speak = r->options.value("speak", false);
+                if (r->speak && !mc_speech) { return err_reply(id, "unsupported", "speech output"); }
+            }
+        } else if (r->cap == "transform") {
+            if (r->text.empty()) { return bad("text"); }
+            std::string t = r->options.value("transformation", std::string());
+            static const std::set<std::string> T = {"summarize", "shorten", "bullets", "fix", "rewrite", "translate", "free"};
+            if (!T.count(t)) { return bad("transformation"); }
+            if (t == "translate" && !r->options.contains("language")) { return bad("language"); }
+            if (t == "free" && !r->options.contains("instruction")) { return bad("instruction"); }
+        } else if (r->cap == "speak") {
+            if (r->text.empty()) { return bad("text"); }
+            if (r->options.value("output", std::string("audio")) != "audio") { return err_reply(id, "unsupported", "play"); }
+            r->speak = true;
+        } else {
+            return err_reply(id, "unsupported", "capability");
+        }
+        if (r->speak) {
+            r->voice = r->options.value("voice", std::string());
+            if (r->voice.empty()) { r->voice = mf.default_voice.empty() ? mf.voices.front().id : mf.default_voice; }
+            bool known = false;
+            for (auto & v : mf.voices) { known = known || v.id == r->voice; }
+            if (!known) { return bad("voice"); }
+            r->lang = r->options.value("language", std::string());
+            if (r->lang.empty()) { r->lang = mf.default_language; }
+            if (r->cap == "speak") { r->sentences = split_sentences(r->text); if (r->sentences.empty()) { return bad("text"); } }
+        }
+        if (!r->conv.empty() && r->cap != "answer") { r->conv.clear(); }
+        reqs[r->id] = r;
+        return {{"id", id}, {"ok", true}};
+    }
+
+    // ---- prompts ------------------------------------------------------------------------
+
+    static std::string with_bounds(std::string s, const Request & r) {
+        if (r.bounds.contains("style") && r.bounds["style"].is_string() && !r.bounds["style"].get_ref<const std::string &>().empty()) {
+            s += (s.empty() ? "" : " ") + std::string("Style: ") + r.bounds["style"].get<std::string>() + ".";
+        }
+        if (r.bounds.contains("languages") && r.bounds["languages"].is_array() && !r.bounds["languages"].empty()) {
+            std::string l;
+            for (auto & x : r.bounds["languages"]) { if (x.is_string()) { l += (l.empty() ? "" : ", ") + language_name(x); } }
+            if (!l.empty()) { s += (s.empty() ? "" : " ") + std::string("Reply only in one of these languages: ") + l + "."; }
+        }
+        return s;
+    }
+
+    void build_messages(Request & r) {
+        const std::string marker = mtmd_default_marker();
+        std::string sys, user;
+        if (r.cap == "answer") {
+            sys = with_bounds(r.instruction, r);
+            for (size_t i = 0; i < r.images.size(); i++) { user += marker; }
+            if (r.has_audio) { user += marker; }
+            if (!r.text.empty()) { user += (user.empty() ? "" : "\n") + r.text; }
+        } else if (r.cap == "transform") {
+            std::string t = r.options.value("transformation", std::string());
+            if (t == "summarize") { sys = "Summarize the following text concisely."; }
+            else if (t == "shorten") { sys = "Shorten the following text and keep its meaning. Output only the shortened text."; }
+            else if (t == "bullets") { sys = "Rewrite the following text as a short list of bullet points. Output only the list."; }
+            else if (t == "fix") { sys = "Correct the spelling, grammar and punctuation of the following text. Keep its meaning and its language. Output only the corrected text."; }
+            else if (t == "rewrite") {
+                std::string tone = r.options.value("tone", std::string());
+                sys = "Rewrite the following text" + (tone.empty() ? std::string() : " in a " + tone + " tone") + ". Output only the rewritten text.";
+            }
+            else if (t == "translate") { sys = "Translate the following text into " + language_name(r.options.value("language", std::string("en"))) + ". Output only the translation."; }
+            else { sys = r.options.value("instruction", std::string()) + " Output only the result."; }
+            sys = with_bounds(sys, r);
+            user = r.text;
+        } else if (r.cap == "transcribe") {
+            std::string lang = r.options.value("language", std::string());
+            sys = "Perform ASR in " + language_name(lang.empty() ? mf.default_language : lang) + ".";
+            user = marker;
+        } else if (r.cap == "describe") {
+            std::string q = r.options.value("question", std::string());
+            if (q.empty()) {
+                q = r.options.value("task", std::string("describe")) == "read" ? "Read out all the text in this image, exactly as it is written."
+                                                                                 : "Describe this image.";
+            }
+            sys = with_bounds("", r);
+            user = marker + std::string("\n") + q;
+        }
+        r.msgs.clear();
+        if (!sys.empty()) { common_chat_msg s; s.role = "system"; s.content = sys; r.msgs.push_back(s); }
+        r.user_msg = common_chat_msg();
+        r.user_msg.role = "user";
+        r.user_msg.content = user;
+    }
+
+    std::string format_prompt(const std::vector<common_chat_msg> & msgs) {
+        common_chat_templates_inputs inputs;
+        inputs.use_jinja = true;
+        inputs.add_bos = false;
+        inputs.enable_thinking = false;  // no hidden reasoning: it only costs time on this hardware
+        inputs.messages = msgs;
+        inputs.add_generation_prompt = true;
+        return common_chat_templates_apply(tmpls.get(), inputs).prompt.str();
+    }
+
+    // ---- the prefill job (worker thread) -----------------------------------------------
+
+    int decode_tokens(const std::vector<llama_token> & toks, int seq, llama_pos & n_past, bool last_logits) {
+        common_batch b(lctx);
+        const int nb = (int) llama_n_batch(lctx);
+        for (size_t i = 0; i < toks.size(); i += nb) {
+            size_t n = std::min<size_t>(nb, toks.size() - i);
+            b.clear();
+            for (size_t k = 0; k < n; k++) {
+                b.add(toks[i + k], n_past + (llama_pos) k, seq, last_logits && i + k + 1 == toks.size());
+            }
+            int rc = llama_process(lctx, LLAMA_PROCESS_TYPE_DECODE, b.get());
+            if (rc != 0) { return rc; }
+            n_past += (llama_pos) n;
+        }
+        return 0;
+    }
+
+    bool make_bitmaps(Request & r, mtmd_context * mc, std::vector<mtmd::bitmap> & out, EngineError & e) {
+        mtmd_helper_init_opt opt = mtmd_helper_init_opt_default();
+        for (auto & im : r.images) {
+            auto w = mtmd_helper_bitmap_init_from_buf(mc, im.data.data(), im.data.size(), false, opt);
+            if (!w.bitmap) { e = {"bad-request", "the image cannot be read"}; return false; }
+            if (w.video_ctx) { mtmd_helper_video_free(w.video_ctx); }
+            out.emplace_back(w.bitmap);
+        }
+        if (r.has_audio) {
+            Blob & a = r.audio;
+            const int want = mtmd_get_audio_sample_rate(mc);
+            if (a.format == "pcm_s16le") {
+                size_t n = a.data.size() / 2;
+                std::vector<float> f(n);
+                for (size_t i = 0; i < n; i++) { f[i] = (float) (int16_t) (a.data[2 * i] | a.data[2 * i + 1] << 8) / 32768.0f; }
+                if (a.rate != want && want > 0) {
+                    mtmd_helper::resampler_ptr rs(mtmd_helper_resampler_init(a.rate, want));
+                    if (!rs) { e = {"bad-request", "the sample rate cannot be used"}; return false; }
+                    const float * o = nullptr;
+                    int64_t k = mtmd_helper_resampler_process(rs.get(), f.data(), f.size(), &o);
+                    std::vector<float> g(o, o + std::max<int64_t>(k, 0));
+                    f.swap(g);
+                    // the resampler holds back its tail: pad with silence so the end is not cut
+                    f.resize(f.size() + (size_t) want / 20, 0.0f);
+                }
+                if (f.empty()) { e = {"bad-request", "no audio"}; return false; }
+                if ((double) f.size() / (want > 0 ? want : 16000) > mf.max_audio_seconds) { e = {"bad-request", "the audio is too long"}; return false; }
+                out.emplace_back(mtmd_bitmap_init_from_audio(f.size(), f.data()));
+            } else {
+                auto w = mtmd_helper_bitmap_init_from_buf(mc, a.data.data(), a.data.size(), false, opt);
+                if (!w.bitmap || !mtmd_bitmap_is_audio(w.bitmap)) {
+                    if (w.bitmap) { mtmd_bitmap_free(w.bitmap); }
+                    e = {"bad-request", "the audio cannot be read"};
+                    return false;
+                }
+                if ((double) mtmd_bitmap_get_n_bytes(w.bitmap) / sizeof(float) / (want > 0 ? want : 16000) > mf.max_audio_seconds) {
+                    mtmd_bitmap_free(w.bitmap);
+                    e = {"bad-request", "the audio is too long"};
+                    return false;
+                }
+                out.emplace_back(w.bitmap);
+            }
+        }
+        return true;
+    }
+
+    void prefill(std::shared_ptr<Request> r) {
+        auto t0 = Clock::now();
+        EngineError e;
+        Slot & sl = slots[r->slot];
+        const int seq = r->slot;
+        mtmd_context * mc = !r->images.empty() ? mc_vision : r->has_audio ? mc_audio : nullptr;
+
+        std::vector<mtmd::bitmap> bitmaps;
+        if (mc && !make_bitmaps(*r, mc, bitmaps, e)) { throw e; }
+        // the media are in the bitmaps now
+        r->images.clear();
+        r->audio.data.clear();
+        r->audio.data.shrink_to_fit();
+
+        // the prompt: the conversation so far, then this turn
+        std::vector<common_chat_msg> msgs;
+        const bool sys = !r->msgs.empty();
+        auto build = [&](bool with_history) {
+            msgs.clear();
+            if (sys) { msgs.push_back(r->msgs[0]); }
+            if (with_history) { for (auto & h : sl.history) { msgs.push_back(h); } }
+            msgs.push_back(r->user_msg);
+            return format_prompt(msgs);
+        };
+        std::string full = build(true);
+        std::string suffix;
+        bool first = true;
+        if (sl.n_past > 0 && !sl.kv_text.empty() && full.compare(0, sl.kv_text.size(), sl.kv_text) == 0) {
+            suffix = full.substr(sl.kv_text.size());
+            first = false;
+        } else {
+            if (sl.n_past > 0) {
+                // the earlier turns do not format the same way (a changed instruction, a template that
+                // rewrites old turns): start the sequence again from the turns as text
+                const std::string mk = mtmd_default_marker();
+                for (auto & h : sl.history) {
+                    for (size_t p; (p = h.content.find(mk)) != std::string::npos;) { h.content.replace(p, mk.size(), "[media]"); }
+                }
+                clear_seq(seq);
+                full = build(true);
+            }
+            suffix = full;
+        }
+
+        // tokens of the new part
+        const llama_pos room = mf.context_tokens - 8;
+        mtmd::input_chunks chunks(mtmd_input_chunks_init());
+        std::vector<llama_token> toks;
+        size_t n_new = 0;
+        auto tokenize = [&]() {
+            if (mc) {
+                mtmd_input_text it = {suffix.c_str(), suffix.size(), first, true};
+                std::vector<const mtmd_bitmap *> bp;
+                for (auto & b : bitmaps) { bp.push_back(b.ptr.get()); }
+                int rc = mtmd_tokenize(mc, chunks.ptr.get(), &it, bp.data(), bp.size());
+                if (rc != 0) { throw EngineError{"bad-request", "the media cannot be prepared"}; }
+                n_new = mtmd_helper_get_n_tokens(chunks.ptr.get());
+            } else {
+                toks = common_tokenize(vocab, suffix, first, true);
+                n_new = toks.size();
+            }
+        };
+        tokenize();
+        if (sl.n_past + (llama_pos) n_new > room) {
+            if (sl.n_past > 0) {
+                // does not fit next to the earlier turns: the conversation is given up (reported)
+                if (!r->conv.empty()) { dropped.push_back(r->conv); }
+                clear_seq(seq);
+                full = build(false);
+                suffix = full;
+                first = true;
+                tokenize();
+            }
+            if ((llama_pos) n_new > room) { throw EngineError{"bad-request", "the input is too long"}; }
+        }
+        r->full_prompt = full;
+        r->n_prompt_tokens = (int) n_new;
+
+        llama_pos n_past = sl.n_past;
+        if (mc) {
+            llama_pos np = n_past;
+            int rc = mtmd_helper_eval_chunks(mc, lctx, chunks.ptr.get(), n_past, seq, (int) llama_n_batch(lctx), true, &np);
+            if (rc != 0) { throw EngineError{"failed", "the prompt did not run"}; }
+            n_past = np;
+        } else {
+            if (decode_tokens(toks, seq, n_past, true) != 0) { throw EngineError{"failed", "the prompt did not run"}; }
+        }
+        sl.n_past = n_past;
+        // the first token is sampled now: the logits belong to this request only until another decodes
+        r->pending = common_sampler_sample(r->smpl, lctx, -1);
+        common_sampler_accept(r->smpl, r->pending, true);
+        r->prefill_ms = ms_since(t0);
+        VLOG("%s %s: prompt %d tokens, prefill %.0f ms", r->id.c_str(), r->cap.c_str(), r->n_prompt_tokens, r->prefill_ms);
+    }
+
+    // ---- the speech job (worker thread) ------------------------------------------------
+
+    void speak_sentence(std::shared_ptr<Request> r, std::string sentence) {
+        auto t0 = Clock::now();
+        llama_memory_clear(llama_get_memory(lctx_tts), true);
+        mtmd_helper_gen_audio_reset(gen.ctx.get());
+        common_sampler_reset(tts_smpl);
+
+        const auto info = mtmd_gen_audio_get_info(mc_speech);
+        std::string voice = r->voice;
+        mtmd::bitmap_ptr spk;
+        if (info.n_voices > 0) {
+            spk.reset(mtmd_gen_audio_get_voice(mc_speech, voice.c_str()));
+            if (!spk) { voice = mtmd_gen_audio_voice_name(mc_speech, 0); spk.reset(mtmd_gen_audio_get_voice(mc_speech, voice.c_str())); }
+        }
+        std::string prompt = common_chat_get_tts_prompt(tmpls.get(), sentence, r->lang, voice, [&](const std::string & word) {
+            char buf[512];
+            return mtmd_gen_audio_g2p(mc_speech, word.c_str(), buf, sizeof(buf)) > 0 ? std::string(buf) : std::string();
+        });
+        if (prompt.empty()) { prompt = sentence; }
+        mtmd_helper_gen_audio_inp inp = mtmd_helper_gen_audio_inp_default();
+        inp.seq_id = 0;
+        inp.prompt = prompt.c_str();
+        inp.prompt_len = prompt.size();
+        inp.speaker_ref = spk.get();
+        inp.lang = r->lang.c_str();
+        inp.out_type = MTMD_HELPER_GEN_AUDIO_OUTTYPE_PCM;
+        if (gen.set_input(&inp) != 0) { throw EngineError{"failed", "the speech input was refused"}; }
+        for (;;) {
+            if (r->cancelled) { throw EngineError{"failed", "stopped"}; }
+            int32_t rc = gen.step_prompt((int32_t) llama_n_batch(lctx_tts));
+            if (rc < 0) { throw EngineError{"failed", "the speech prompt did not run"}; }
+            if (rc == 0) { break; }
+        }
+        int max_new = gen.max_frames(0);
+        if (r->max_seconds > 0) {
+            int cap = (int) ((r->max_seconds - r->seconds_out) * 12.5) + 1;  // a frame is 80 ms
+            if (cap < max_new) { max_new = cap; }
+        }
+        auto sample = [&]() {
+            llama_token t = common_sampler_sample(tts_smpl, lctx_tts, -1);
+            common_sampler_accept(tts_smpl, t, true);
+            return t;
+        };
+        llama_token sampled = sample();
+        const float * h = llama_get_embeddings_ith(lctx_tts, -1);
+        int frames = 0;
+        bool stop = false;
+        while (!stop && frames < max_new) {
+            if (r->cancelled) { throw EngineError{"failed", "stopped"}; }
+            const float * hn = nullptr;
+            if (gen.step_gen(sampled, h, &hn, &stop) != 0) { throw EngineError{"failed", "speech generation failed"}; }
+            if (!hn) { break; }
+            frames++;
+            h = hn;
+            sampled = sample();
+        }
+        int32_t rate = 0;
+        const char * data = nullptr;
+        size_t len = 0;
+        int64_t n_samples = 0;
+        if (gen.get_output(&rate, &data, &len, &n_samples) != 0) { throw EngineError{"failed", "no audio came out"}; }
+        const int ch = std::max(1, info.n_channels);
+        auto pcm = f32_to_s16le((const float *) data, (size_t) n_samples * ch);
+        r->job_piece = {{"kind", "audio"}, {"format", "pcm_s16le"}, {"rate", rate}, {"channels", ch},
+                        {"data", b64_encode(pcm.data(), pcm.size())}, {"text", sentence}};
+        r->seconds_out += rate > 0 ? (double) n_samples / rate : 0;
+        r->job_stop_speech = frames >= max_new && r->max_seconds > 0;
+        VLOG("%s speech: %d frames, %.1f s of audio in %.0f ms", r->id.c_str(), frames, rate > 0 ? (double) n_samples / rate : 0.0, ms_since(t0));
+    }
+
+    // ---- step ---------------------------------------------------------------------------
+
+    json step_reply(int64_t id, json pieces, const char * state, const char * reason = nullptr) {
+        json r = {{"id", id}, {"ok", true}, {"pieces", std::move(pieces)}, {"state", state}};
+        if (reason) { r["reason"] = reason; }
+        return r;
+    }
+
+    void finish(std::shared_ptr<Request> r, bool keep_conversation = true) {
+        r->st = St::Finished;
+        if (r->slot >= 0) {
+            if (!r->conv.empty() && keep_conversation && r->cap == "answer") {
+                Slot & sl = slots[r->slot];
+                common_chat_msg a;
+                a.role = "assistant";
+                a.content = r->reply;
+                sl.history.push_back(r->user_msg);
+                sl.history.push_back(a);
+                sl.kv_text = r->full_prompt + r->reply;
+                release_slot(*r, true);
+            } else {
+                release_slot(*r, false);
+            }
+        }
+        reqs.erase(r->id);
+        VLOG("%s done: %d tokens in %.0f ms", r->id.c_str(), r->n_gen, r->gen_ms);
+    }
+
+    json fail(int64_t id, std::shared_ptr<Request> r, const EngineError & e) {
+        r->st = St::Finished;
+        if (r->slot >= 0) {
+            if (!r->conv.empty()) { dropped.push_back(r->conv); }
+            slots[r->slot].conv.clear();
+            release_slot(*r, false);
+        }
+        reqs.erase(r->id);
+        return err_reply(id, e.code, e.message);
+    }
+
+    json step(int64_t id, const std::string & rid) {
+        auto it = reqs.find(rid);
+        if (it == reqs.end()) { return err_reply(id, "bad-request", "unknown request"); }
+        std::shared_ptr<Request> r = it->second;
+        const int budget = std::max(10, mf.max_step_ms * 6 / 10);
+        const auto t0 = Clock::now();
+        json pieces = json::array();
+
+        for (;;) {
+            // a running job holds the model: wait a little for it, say "working" otherwise
+            {
+                bool active;
+                std::shared_ptr<Request> owner;
+                { std::lock_guard<std::mutex> g(mu); active = job_active; owner = job_req; }
+                if (active) {
+                    if (owner != r) { std::this_thread::sleep_for(std::chrono::milliseconds(std::min(20, budget))); return step_reply(id, pieces, "more"); }
+                    if (!wait_job(std::max(1, budget - (int) ms_since(t0)))) { return step_reply(id, pieces, "more"); }
+                    reap();
+                    if (r->job_err) { EngineError e = *r->job_err; return fail(id, r, e); }
+                }
+            }
+            if (r->job_err) { EngineError e = *r->job_err; return fail(id, r, e); }
+            if (r->st == St::New) {
+                if (r->stream && !r->last_seen) { return step_reply(id, pieces, "input"); }
+                if (r->cap == "speak") { r->st = St::Speak; continue; }
+                r->slot = acquire_slot(r->conv);
+                if (r->slot == -2) { return fail(id, r, {"busy", "the conversation is working"}); }
+                if (r->slot < 0) { return fail(id, r, {"busy", "no room"}); }
+                slots[r->slot].busy = true;
+                slots[r->slot].last_use = ++tick;
+                if (!r->conv.empty()) { slots[r->slot].conv = r->conv; }
+                else { clear_seq(r->slot); }
+                build_messages(*r);
+                common_params_sampling sp;
+                sp.temp = 0.0f;  // greedy
+                sp.top_k = 1;
+                r->smpl = common_sampler_init(model, sp);
+                r->st = St::Prefill;
+                start_job(r, [this, r]() { prefill(r); });
+                continue;
+            }
+            if (r->st == St::Prefill) {
+                // the job ended without an error (checked above)
+                r->st = St::Generate;
+                continue;
+            }
+            if (r->st == St::Generate) {
+                auto tg = Clock::now();
+                int n = 0;
+                Slot & sl = slots[r->slot];
+                const int genbudget = std::max(10, budget - (int) ms_since(t0));
+                bool done = false;
+                std::string reason = "finished";
+                while (true) {
+                    llama_token t = r->pending;
+                    if (llama_vocab_is_eog(vocab, t)) { done = true; break; }
+                    if (r->n_gen >= mf.max_new_tokens || sl.n_past + 1 >= mf.context_tokens) { done = true; reason = "length"; break; }
+                    r->held += common_token_to_piece(vocab, t, false);
+                    size_t k = utf8_complete_prefix(r->held);
+                    if (k > 0) {
+                        std::string out = filter_tags(*r, r->held.substr(0, k), false);
+                        r->held.erase(0, k);
+                        if (r->max_chars > 0) {
+                            // count characters, cut at the bound
+                            size_t room = r->max_chars - std::min(r->max_chars, r->chars_out), cnt = 0, pos = 0;
+                            while (pos < out.size() && cnt < room) {
+                                pos += std::min<size_t>(out.size() - pos, (out[pos] & 0x80) == 0 ? 1 : (out[pos] & 0xE0) == 0xC0 ? 2 : (out[pos] & 0xF0) == 0xE0 ? 3 : 4);
+                                cnt++;
+                            }
+                            if (pos < out.size()) { out.resize(pos); done = true; reason = "length"; }
+                            r->chars_out += cnt;
+                        } else {
+                            for (unsigned char ch : out) { if ((ch & 0xC0) != 0x80) { r->chars_out++; } }
+                        }
+                        if (!out.empty()) {
+                            r->reply += out;
+                            pieces.push_back({{"kind", "text"}, {"text", out}});
+                        }
+                        if (done) { break; }
+                    }
+                    // the token is in the sequence before the next one is sampled
+                    common_batch b(lctx);
+                    b.add(t, sl.n_past, r->slot, true);
+                    if (llama_process(lctx, LLAMA_PROCESS_TYPE_DECODE, b.get()) != 0) {
+                        r->gen_ms += ms_since(tg);
+                        return fail(id, r, {"failed", "decoding failed"});
+                    }
+                    sl.n_past++;
+                    r->n_gen++;
+                    n++;
+                    r->pending = common_sampler_sample(r->smpl, lctx, -1);
+                    common_sampler_accept(r->smpl, r->pending, true);
+                    if (n >= 16 || ms_since(t0) >= genbudget) { break; }
+                }
+                r->gen_ms += ms_since(tg);
+                if (!done) { return step_reply(id, pieces, "more"); }
+                r->reason = reason;
+                if (!r->tagbuf.empty() && reason != "length") {
+                    std::string rest = filter_tags(*r, "", true);
+                    if (!rest.empty()) { r->reply += rest; pieces.push_back({{"kind", "text"}, {"text", rest}}); }
+                }
+                if (r->speak && r->cap == "answer" && !r->reply.empty()) {
+                    // the text is out; the speech comes after it
+                    r->sentences = split_sentences(r->reply);
+                    r->st = St::Speak;
+                    if (!r->conv.empty()) { /* the turn is complete in the sequence */ }
+                    return step_reply(id, pieces, "more");
+                }
+                json out = step_reply(id, pieces, "done", reason.c_str());
+                finish(r);
+                return out;
+            }
+            if (r->st == St::Speak) {
+                if (!r->job_piece.is_null()) {
+                    pieces.push_back(r->job_piece);
+                    r->job_piece = nullptr;
+                    if (r->job_stop_speech) { r->next_sentence = r->sentences.size(); r->reason = "length"; }
+                    return step_reply(id, pieces, "more");
+                }
+                if (r->next_sentence >= r->sentences.size()) {
+                    json out = step_reply(id, pieces, "done", r->reason.c_str());
+                    finish(r);
+                    return out;
+                }
+                std::string s = r->sentences[r->next_sentence++];
+                start_job(r, [this, r, s]() { speak_sentence(r, s); });
+                continue;
+            }
+            return err_reply(id, "bad-request", "finished");
+        }
+    }
+
+    // ---- input / stop / drop ------------------------------------------------------------
+
+    json input(int64_t id, const json & m) {
+        std::string rid = m.value("request", std::string());
+        auto it = reqs.find(rid);
+        if (it == reqs.end()) { return err_reply(id, "bad-request", "unknown request"); }
+        Request & r = *it->second;
+        if (!r.stream || r.last_seen) { return err_reply(id, "bad-request", "no streamed audio expected"); }
+        if (!m.contains("audio") || !m["audio"].is_string()) { return err_reply(id, "bad-request", "audio"); }
+        std::vector<uint8_t> d;
+        if (!b64_decode(m["audio"].get_ref<const std::string &>(), d)) { return err_reply(id, "bad-request", "audio"); }
+        if (r.audio.data.size() + d.size() > (size_t) mf.max_request_bytes) { return err_reply(id, "bad-request", "too much audio"); }
+        r.audio.data.insert(r.audio.data.end(), d.begin(), d.end());
+        if (m.value("last", false)) {
+            r.last_seen = true;
+            if (r.audio.data.empty()) { reqs.erase(rid); return err_reply(id, "bad-request", "no audio"); }
+        }
+        return {{"id", id}, {"ok", true}};
+    }
+
+    json stop(int64_t id, const std::string & rid) {
+        auto it = reqs.find(rid);
+        if (it != reqs.end()) {
+            std::shared_ptr<Request> r = it->second;
+            r->cancelled = true;
+            reqs.erase(it);
+            bool running;
+            { std::lock_guard<std::mutex> g(mu); running = job_active && job_req == r; }
+            if (running) {
+                abort_flag = true;  // the decode in progress ends at its next check; reap() cleans up
+            } else {
+                finish_cancelled(*r, false);
+            }
+        }
+        return {{"id", id}, {"ok", true}};
+    }
+
+    json drop(int64_t id, const std::string & conv) {
+        for (int i = 0; i < n_slots && loaded; i++) {
+            if (slots[i].conv == conv) {
+                if (slots[i].busy) { slots[i].drop_when_free = true; } else { forget_conversation(i, false); }
+            }
+        }
+        return {{"id", id}, {"ok", true}};
+    }
+
+    json handle(const json & m) {
+        const int64_t id = m["id"].get<int64_t>();
+        try {
+            reap();
+            std::string op = m.value("op", std::string());
+            json r;
+            if (op == "hello") { r = hello(id); }
+            else if (op == "load") { r = load(id); }
+            else if (op == "begin") { r = begin(id, m); }
+            else if (op == "step") { r = loaded ? step(id, m.value("request", std::string())) : err_reply(id, "no-model", "not loaded"); }
+            else if (op == "input") { r = input(id, m); }
+            else if (op == "stop") { r = stop(id, m.value("request", std::string())); }
+            else if (op == "drop") { r = drop(id, m.value("conversation", std::string())); }
+            else { r = err_reply(id, "bad-request", "unknown op"); }
+            if (!dropped.empty() && r.contains("ok")) {
+                r["dropped"] = dropped;
+                dropped.clear();
+            }
+            return r;
+        } catch (const EngineError & e) {
+            return err_reply(id, e.code, e.message);
+        } catch (const std::exception & e) {
+            return err_reply(id, "failed", e.what());
+        }
+    }
+};
+
+Engine::Engine(Manifest m, bool ok, std::string e) : impl_(new EngineImpl(std::move(m), ok, std::move(e))) {}
+Engine::~Engine() = default;
+json Engine::handle(const json & msg) { return impl_->handle(msg); }

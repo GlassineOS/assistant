@@ -304,7 +304,7 @@ the model).
 | Key | Default | |
 |---|---|---|
 | `engine_command` | `["/usr/libexec/glassine-assistant/engine"]` | the engine: program and arguments |
-| `model_manifest` | `/usr/share/glassine/assistant/model.json` | read for `memory_bytes` and whether a model is installed |
+| `model_manifest` | `/usr/share/glassine/assistant/model.json` | read for `memory_bytes` and whether a model is installed; the real engine reads the rest (docs/engine.md, "The manifest fields"); a non-default path is also given to the engine as `--manifest` in `engine_command` |
 | `memory_margin_mb` | 512 | kept free beyond the model's need |
 | `idle_seconds` | 300 | the engine leaves after this long without use |
 | `service_idle_seconds` | 60 | the service leaves after this long without clients and engine |

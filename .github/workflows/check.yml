@@ -15,6 +15,8 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
+      - name: The llama.cpp fork the engine builds on
+        run: git submodule update --init --depth 1 engine/llama.cpp
       # the same image `make docker-check` uses: pinned Rust, rustfmt, clippy, dbus
       - name: Build the check image
         run: docker build -t glassine-assistant-dev -f tools/dev.Dockerfile tools

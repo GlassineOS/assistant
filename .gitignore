@@ -2,4 +2,5 @@
 !/specs/*/spec.md
 /target/
 /.cargo-home/
+/engine/build*/
 /out/

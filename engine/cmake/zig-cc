@@ -1,0 +1,12 @@
+#!/bin/sh
+# zig as the aarch64 musl compiler. zig names the CPU by -mcpu: -march=armv8-a is the baseline
+# armv8.0 it already targets (generic), so it is dropped; a -march with extensions is an error here.
+args=
+for a in "$@"; do
+  case $a in
+    -march=armv8-a | -Wl,--fix-cortex-a53-843419) ;;
+    -march=*) echo "zig-cc: unsupported $a (the tablet CPU is armv8.0)" >&2; exit 1 ;;
+    *) args="$args '$(printf %s "$a" | sed "s/'/'\\\\''/g")'" ;;
+  esac
+done
+eval exec zig cc -target aarch64-linux-musl -mcpu=generic $args
