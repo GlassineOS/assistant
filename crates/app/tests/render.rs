@@ -5,10 +5,12 @@
 
 use cairo::{Context, Format, ImageSurface};
 use glassine_assistant_app::chat::{plain, Chat, Phase};
+use glassine_assistant_app::media;
 use glassine_assistant_app::paint::{paint, UiMeasure};
-use glassine_assistant_app::scene::{build_follow, damage, Scene, View};
+use glassine_assistant_app::scene::{build_follow, damage, Compose, Ink, PenView, Scene, View};
 use glassine_ui::{voice_in, Voice};
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::sync::{Mutex, MutexGuard};
 
 /// the drawing library is not for several threads at once: the tests take turns
@@ -43,7 +45,11 @@ impl Rig {
     }
 
     fn scene(&mut self, chat: &Chat, input: &str, focused: bool, scroll: f64, h: f64) -> Scene {
-        let view = View { chat, input, focused, scroll, w: W, h };
+        self.scene_c(chat, input, focused, scroll, h, &glassine_assistant_app::scene::NO_COMPOSE)
+    }
+
+    fn scene_c(&mut self, chat: &Chat, input: &str, focused: bool, scroll: f64, h: f64, compose: &Compose) -> Scene {
+        let view = View { chat, input, focused, scroll, w: W, h, compose };
         build_follow(&mut self.m, &view, true).0
     }
 
@@ -86,6 +92,102 @@ fn story() -> Chat {
     c
 }
 
+/// A picture to ask about: a harbour-ish gradient with a horizon and a sun, as a real PNG.
+fn picture() -> media::Picked {
+    let img = image::RgbImage::from_fn(640, 420, |x, y| {
+        let (dx, dy) = (x as f32 - 460.0, y as f32 - 120.0);
+        if (dx * dx + dy * dy).sqrt() < 50.0 {
+            image::Rgb([255, 250, 200])
+        } else if y < 260 {
+            let v = 150 + (y / 4) as u8;
+            image::Rgb([v, v, 255])
+        } else {
+            let v = 40 + ((y - 260) / 3) as u8 + (((x / 24) % 2) * 20) as u8;
+            image::Rgb([v / 2, v, v])
+        }
+    });
+    let mut out = std::io::Cursor::new(Vec::new());
+    img.write_to(&mut out, image::ImageFormat::Png).unwrap();
+    media::load("harbour.png", out.into_inner()).unwrap()
+}
+
+/// Handwriting for the pictures: a few wavy strokes inside the area, as the pen reports them.
+fn writing(x0: f64, y0: f64, strokes: usize) -> Vec<Ink> {
+    (0..strokes)
+        .map(|k| {
+            let pts: Vec<(f32, f32)> = (0..40)
+                .map(|i| {
+                    let t = i as f64 / 39.0;
+                    let x = x0 + 20.0 + k as f64 * 70.0 + t * 55.0;
+                    let y = y0 + 40.0 - (t * 9.0).sin() * 14.0 - t * 12.0 * ((k % 2) as f64);
+                    (x as f32, y as f32)
+                })
+                .collect();
+            Ink { id: k as u32, n: pts.len(), pts: Arc::new(pts) }
+        })
+        .collect()
+}
+
+fn pad_y(r: &mut Rig) -> f64 {
+    let c = Compose { pen: Some(PenView::default()), ..Compose::default() };
+    r.scene_c(&Chat::default(), "", false, 0.0, H, &c).pad.unwrap().y
+}
+
+fn modalities(r: &mut Rig) -> Vec<(&'static str, Scene)> {
+    let mut v = Vec::new();
+    let py = pad_y(r);
+    let strokes = writing(16.0, py, 4);
+    let mut chat = story();
+    chat.finish("finished");
+    // the pen: while writing (a reading, no candidates yet) and at the pause (candidates)
+    let writing_now = Compose {
+        pen: Some(PenView { ink: strokes[..3].to_vec(), text: "Wha".into(), candidates: vec![], available: true }),
+        ..Compose::default()
+    };
+    v.push(("pen-writing", r.scene_c(&chat, "Please tell me", true, 0.0, H, &writing_now)));
+    let paused = Compose {
+        pen: Some(PenView {
+            ink: strokes.clone(),
+            text: "What time".into(),
+            candidates: vec!["What time".into(), "What tine".into(), "Whet time".into()],
+            available: true,
+        }),
+        ..Compose::default()
+    };
+    v.push(("pen-candidates", r.scene_c(&chat, "Please tell me", true, 0.0, H, &paused)));
+    let nopen = Compose { pen: Some(PenView { available: false, ..PenView::default() }), ..Compose::default() };
+    v.push(("pen-unavailable", r.scene_c(&Chat::default(), "", false, 0.0, H, &nopen)));
+    // the microphone
+    let held = Compose { listening: true, aloud: true, ..Compose::default() };
+    v.push(("recording", r.scene_c(&chat, "", false, 0.0, H, &held)));
+    let mut c = Chat::default();
+    c.ask_spoken("", vec![]);
+    v.push(("transcribing", r.scene(&c, "", false, 0.0, H)));
+    c.transcribed("What is the tallest building in the world?");
+    c.push_text("The tallest building is the Burj Khalifa in Dubai, at ");
+    v.push(("spoken-question", r.scene(&c, "", false, 0.0, H)));
+    // images
+    let pic = picture();
+    let pending = Compose { images: vec![pic.thumb.clone()], aloud: true, ..Compose::default() };
+    v.push(("image-pending", r.scene_c(&Chat::default(), "What boats are in this harbour?", true, 0.0, H, &pending)));
+    let mut c = Chat::default();
+    c.ask_with("What boats are in this harbour?", vec![pic.thumb.clone()]);
+    c.push_text("The picture shows a calm harbour under a pale sky, with a low sun over the water. I cannot make out any boats, ");
+    c.push_text("only the reflections of the quay on the water.");
+    c.finish("finished");
+    v.push(("image-question", r.scene_c(&c, "", false, 0.0, H, &Compose { aloud: true, ..Compose::default() })));
+    // reading aloud
+    c.set_speaking(Some(0));
+    v.push(("reading-aloud", r.scene_c(&c, "", false, 0.0, H, &Compose { aloud: true, ..Compose::default() })));
+    let sorry = Compose { notice: Some(audio_words()), aloud: true, ..Compose::default() };
+    v.push(("no-microphone", r.scene_c(&chat, "", false, 0.0, H, &sorry)));
+    v
+}
+
+fn audio_words() -> String {
+    glassine_assistant_app::audio::AudioError::NoDevice.plain(true).to_string()
+}
+
 fn states(r: &mut Rig) -> Vec<(&'static str, Scene)> {
     let mut v = Vec::new();
     v.push(("empty", r.scene(&Chat::default(), "", false, 0.0, H)));
@@ -111,6 +213,7 @@ fn states(r: &mut Rig) -> Vec<(&'static str, Scene)> {
         c.finish("finished");
     }
     v.push(("long", r.scene(&c, "", false, 0.0, H)));
+    v.extend(modalities(r));
     v
 }
 
@@ -130,6 +233,56 @@ fn the_states_render_to_png() {
     }
 }
 
+type Step = (Chat, String, bool, Compose);
+
+/// Draws each step incrementally (only the damage, snapped to device pixels as the window does)
+/// and checks it equals drawing the whole step; returns the share of the window redrawn.
+fn check_incremental(r: &mut Rig, steps: &[Step], png: &str) -> f64 {
+    let mut cur = r.surface();
+    let mut old = r.scene(&Chat::default(), "", false, 0.0, H);
+    r.draw(&cur, &old, &[old.window]);
+    let mut redrawn = 0.0;
+    let mut total = 0.0;
+    for (i, (c, input, focus, compose)) in steps.iter().enumerate() {
+        let new = r.scene_c(c, input, *focus, 0.0, H, compose);
+        let d = damage(&old, &new);
+        // as the window does: whole device pixels
+        let snapped: Vec<_> = d
+            .iter()
+            .map(|r| {
+                let (x0, y0) = ((r.x * S).floor().max(0.0), (r.y * S).floor().max(0.0));
+                let (x1, y1) = ((r.right() * S).ceil().min(W * S), (r.bottom() * S).ceil().min(H * S));
+                glassine_assistant_app::scene::Rect::new(x0 / S, y0 / S, (x1 - x0) / S, (y1 - y0) / S)
+            })
+            .collect();
+        r.draw(&cur, &new, &snapped);
+        let mut full = r.render(&new);
+        let (a, b) = (pixels(&mut cur), pixels(&mut full));
+        // equal, but for a rounding of 2/255 at the antialiased edge of a box that is redrawn inside
+        // a clip (cairo rounds the coverage of such a pixel differently); a missed change is far off
+        let off = |x: &u8, y: &u8| x.abs_diff(*y) > 2;
+        if a.iter().zip(&b).any(|(x, y)| off(x, y)) {
+            let p = a.iter().zip(&b).position(|(x, y)| off(x, y)).unwrap() / 4;
+            let stride = (W * S) as usize;
+            let (px, py) = ((p % stride) as f64 / S, (p / stride) as f64 / S);
+            for it in new.items.iter().filter(|it| it.bounds.contains(px, py)) {
+                eprintln!("new item at the mismatch: {:?} bounds {:?}", it.shape, it.bounds);
+            }
+            for it in old.items.iter().filter(|it| it.bounds.contains(px, py)) {
+                eprintln!("old item at the mismatch: {:?} bounds {:?}", it.shape, it.bounds);
+            }
+            save(&cur, "mismatch-incremental.png");
+            save(&full, "mismatch-full.png");
+            panic!("step {i}: the damage missed a change, first at ({}, {}); damage {d:?}", p % stride, p / stride);
+        }
+        redrawn += d.iter().map(|x| x.w * x.h).sum::<f64>();
+        total += W * H;
+        old = new;
+    }
+    save(&cur, png);
+    redrawn / total
+}
+
 #[test]
 fn drawing_only_the_damage_equals_drawing_everything() {
     let _g = lock();
@@ -137,40 +290,78 @@ fn drawing_only_the_damage_equals_drawing_everything() {
     // typing, an answer growing word by word, the answer ending
     let mut chat = Chat::default();
     chat.ask("Why is the sky blue?");
-    let mut steps: Vec<(Chat, String, bool)> = vec![(chat.clone(), String::new(), false)];
+    let none = Compose::default();
+    let mut steps: Vec<Step> = vec![(chat.clone(), String::new(), false, none.clone())];
     for w in "Sunlight is made of all colours. The air scatters blue light much more than red. ".split_inclusive(' ') {
         chat.push_text(w);
-        steps.push((chat.clone(), String::new(), false));
+        steps.push((chat.clone(), String::new(), false, none.clone()));
     }
     chat.finish("finished");
-    steps.push((chat.clone(), String::new(), false));
-    steps.push((chat.clone(), "And at sunset".into(), true));
+    steps.push((chat.clone(), String::new(), false, none.clone()));
+    steps.push((chat.clone(), "And at sunset".into(), true, none.clone()));
     let mut err = chat.clone();
     err.ask("again");
     err.fail(plain(Some("no-model"), None));
-    steps.push((err, "again".into(), true));
-
-    let mut cur = r.surface();
-    let mut old = r.scene(&Chat::default(), "", false, 0.0, H);
-    r.draw(&cur, &old, &[old.window]);
-    let mut redrawn = 0.0;
-    let mut total = 0.0;
-    for (i, (c, input, focus)) in steps.iter().enumerate() {
-        let new = r.scene(c, input, *focus, 0.0, H);
-        let d = damage(&old, &new);
-        r.draw(&cur, &new, &d);
-        let mut full = r.render(&new);
-        let (a, b) = (pixels(&mut cur), pixels(&mut full));
-        if a != b {
-            let p = a.iter().zip(&b).position(|(x, y)| x != y).unwrap() / 4;
-            let stride = (W * S) as usize;
-            panic!("step {i}: the damage missed a change, first at ({}, {})", p % stride, p / stride);
-        }
-        redrawn += d.iter().map(|x| x.w * x.h).sum::<f64>();
-        total += W * H;
-        old = new;
-    }
+    steps.push((err, "again".into(), true, none.clone()));
     // growing by a word changes a small part of the window
-    assert!(redrawn / total < 0.2, "{}", redrawn / total);
-    save(&cur, "incremental-final.png");
+    let share = check_incremental(&mut r, &steps, "incremental-final.png");
+    assert!(share < 0.2, "{share}");
+}
+
+#[test]
+fn the_other_ways_to_ask_redraw_only_what_changed() {
+    let _g = lock();
+    let mut r = Rig::new("white", "eink");
+    let py = pad_y(&mut r);
+    let strokes = writing(16.0, py, 4);
+    let mut chat = Chat::default();
+    chat.ask("Why is the sky blue?");
+    chat.push_text("Sunlight is made of all colours. ");
+    chat.finish("finished");
+    let c0 = Compose { aloud: true, ..Compose::default() };
+    let mut steps: Vec<Step> = vec![(chat.clone(), String::new(), false, c0.clone())];
+    // the pen opens, strokes arrive, the reading grows, candidates come, one is used
+    let mut pen = PenView { available: true, ..PenView::default() };
+    steps.push((chat.clone(), String::new(), false, Compose { pen: Some(pen.clone()), ..c0.clone() }));
+    for (k, text) in ["", "Wh", "What", "What time"].iter().enumerate() {
+        pen.ink = strokes[..=k.min(3)].to_vec();
+        pen.text = text.to_string();
+        steps.push((chat.clone(), String::new(), false, Compose { pen: Some(pen.clone()), ..c0.clone() }));
+    }
+    pen.candidates = vec!["What time".into(), "What tine".into()];
+    steps.push((chat.clone(), String::new(), false, Compose { pen: Some(pen.clone()), ..c0.clone() }));
+    steps.push((chat.clone(), "What time".into(), true, c0.clone()));
+    // the microphone is held, the question is transcribed and answered, then read aloud
+    steps.push((chat.clone(), "What time".into(), false, Compose { listening: true, ..c0.clone() }));
+    let mut spoken = chat.clone();
+    spoken.ask_spoken("What time", vec![]);
+    steps.push((spoken.clone(), String::new(), false, c0.clone()));
+    spoken.transcribed("is sunset");
+    steps.push((spoken.clone(), String::new(), false, c0.clone()));
+    spoken.push_text("Sunset is at six in the evening, ");
+    steps.push((spoken.clone(), String::new(), false, c0.clone()));
+    spoken.push_text("more or less. ");
+    spoken.finish("finished");
+    spoken.set_speaking(Some(1));
+    steps.push((spoken.clone(), String::new(), false, c0.clone()));
+    spoken.set_speaking(None);
+    steps.push((spoken.clone(), String::new(), false, c0.clone()));
+    // an image is added, asked about, and a device note comes and goes
+    let pic = picture();
+    steps.push((
+        spoken.clone(),
+        "What is this?".into(),
+        true,
+        Compose { images: vec![pic.thumb.clone()], ..c0.clone() },
+    ));
+    let mut q = spoken.clone();
+    q.ask_with("What is this?", vec![pic.thumb.clone()]);
+    steps.push((q.clone(), String::new(), false, c0.clone()));
+    q.push_text("A harbour. ");
+    q.finish("finished");
+    steps.push((q.clone(), String::new(), false, c0.clone()));
+    steps.push((q, String::new(), false, Compose { notice: Some(audio_words()), ..c0.clone() }));
+    steps.push((spoken, String::new(), false, c0));
+    let share = check_incremental(&mut r, &steps, "incremental-modalities-final.png");
+    assert!(share < 0.5, "{share}");
 }

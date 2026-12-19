@@ -4,16 +4,25 @@
 //! Only the rectangles that changed are drawn, copied and damaged (spec 002 FR-004); the app
 //! never asks for a refresh of the whole screen and leaves the pacing to the display.
 
-use crate::chat::{plain, Chat, Phase};
+use crate::audio::{self, AudioError, Player, Recorder};
+use crate::chat::{plain_for, Ask, Chat, Phase};
+use crate::media::Picked;
 use crate::paint::{paint, voice_name, UiMeasure};
-use crate::scene::{build_follow, damage, max_scroll, Action, Rect, Scene, View};
-use crate::service::{Cmd, Msg};
+use crate::pen::proto::{
+    glassine_handwriting_manager_v1::{self as hw_manager, GlassineHandwritingManagerV1},
+    glassine_handwriting_v1::{self as hw_pen, GlassineHandwritingV1},
+};
+use crate::pen::{Pen, Report};
+use crate::portal::{self, Pick, Source};
+use crate::scene::{build_follow, damage, max_scroll, Action, Compose, PenView, Rect, Scene, View};
+use crate::service::{Cmd, Msg, Question, Voiced, HEARD_NOTHING};
+use crate::settings::Settings;
 use glassine_assistant_client::{Canceller, Request};
 use glassine_ui::{voice, Voice};
 use smithay_client_toolkit::reexports::calloop::{channel, EventLoop, LoopHandle};
 use smithay_client_toolkit::reexports::calloop_wayland_source::WaylandSource;
 use smithay_client_toolkit::{
-    compositor::{CompositorHandler, CompositorState},
+    compositor::{CompositorHandler, CompositorState, Region},
     delegate_compositor, delegate_keyboard, delegate_output, delegate_pointer, delegate_registry, delegate_seat,
     delegate_shm, delegate_touch, delegate_xdg_shell, delegate_xdg_window,
     output::{OutputHandler, OutputState},
@@ -93,6 +102,20 @@ struct Gesture {
     last_y: f64,
     in_view: bool,
     dragging: bool,
+    /// the touch went down on the microphone button: it is held, not tapped
+    mic: bool,
+}
+
+/// What the service thread is working on, for the words of a failure and for what the
+/// messages mean.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Job {
+    Idle,
+    /// a recording is being turned into words
+    Transcribe,
+    Answer,
+    /// the answer of this turn is being read aloud
+    Speak(usize),
 }
 
 pub struct App {
@@ -100,6 +123,7 @@ pub struct App {
     seat_state: SeatState,
     output_state: OutputState,
     shm: Shm,
+    compositor: CompositorState,
     window: Window,
     pool: SlotPool,
     qh: QueueHandle<App>,
@@ -140,10 +164,36 @@ pub struct App {
     gesture: Gesture,
 
     cmd: Sender<Cmd>,
+    msg_tx: channel::Sender<Msg>,
     canceller: Option<Canceller>,
     request: Option<Request>,
     stop_pending: bool,
     new_after_stop: bool,
+
+    // the other ways to ask
+    settings: Settings,
+    job: Job,
+    /// images that go with the next question
+    images: Vec<Picked>,
+    /// the question that failed, with its images, to put back
+    last_images: Vec<Picked>,
+    /// a plain-words note about a device or a dialog
+    notice: Option<String>,
+    portal_open: bool,
+    recorder: Option<Recorder>,
+    player: Option<Player>,
+    player_gen: u64,
+    /// speech that arrives for a request that was stopped is dropped
+    drop_audio: bool,
+    /// the turn the speech that is arriving belongs to
+    speech_turn: usize,
+    // the pen
+    hw_manager: Option<GlassineHandwritingManagerV1>,
+    hw_text: bool,
+    hw: Option<GlassineHandwritingV1>,
+    pen_open: bool,
+    pen: Pen,
+    pad_area: Option<Rect>,
 }
 
 impl App {
@@ -153,6 +203,111 @@ impl App {
         } else {
             self.int_scale.max(1) as f64
         }
+    }
+
+    // ---- the pen ----
+
+    /// The pen's writing area is open: the handwriting object takes strokes there. It is made
+    /// on the first use and destroyed when the area is closed.
+    fn pen_toggle(&mut self) {
+        self.notice = None;
+        if self.pen_open {
+            self.pen_open = false;
+            self.pen_discard();
+            if let Some(hw) = self.hw.take() {
+                hw.destroy();
+            }
+            self.pad_area = None;
+        } else {
+            self.pen_open = true;
+            if let (Some(m), None) = (&self.hw_manager, &self.hw) {
+                let hw = m.get_handwriting(self.window.wl_surface(), &self.qh, ());
+                hw.set_text(1);
+                self.hw = Some(hw);
+            }
+            self.pen_context();
+        }
+        self.redraw();
+    }
+
+    /// What is already in the question is the field's text before the writing.
+    fn pen_context(&mut self) {
+        if let Some(hw) = &self.hw {
+            hw.set_context(
+                hw_pen::Purpose::Normal,
+                0,
+                self.input.chars().rev().take(1000).collect::<Vec<_>>().into_iter().rev().collect(),
+                String::new(),
+                String::new(),
+            );
+        }
+    }
+
+    /// Where the pen writes follows the layout (the area moves when the keyboard comes up).
+    fn pen_area(&mut self, pad: Option<Rect>) {
+        if pad == self.pad_area {
+            return;
+        }
+        self.pad_area = pad;
+        let (Some(hw), Some(r)) = (&self.hw, pad) else { return };
+        if let Ok(region) = Region::new(&self.compositor) {
+            region.add(r.x as i32, r.y as i32, r.w.ceil() as i32, r.h.ceil() as i32);
+            hw.set_area(Some(region.wl_region()));
+        }
+    }
+
+    fn pen_report(&mut self, r: Report, text: &str) {
+        let (Some(hw), Some(serial)) = (&self.hw, self.pen.serial()) else { return };
+        match r {
+            Report::Picked(rank) => hw.report(serial, hw_pen::Action::Picked, rank, text.to_string()),
+            Report::Accepted => hw.report(serial, hw_pen::Action::Accepted, 0, text.to_string()),
+            Report::Discarded => hw.report(serial, hw_pen::Action::Discarded, 0, String::new()),
+        }
+    }
+
+    /// The writing goes into the question as `text`, and the area is empty again.
+    fn pen_take(&mut self, r: Report, text: &str) {
+        let text = text.trim();
+        if text.is_empty() {
+            return;
+        }
+        self.pen_report(r, text);
+        if !self.input.is_empty() && !self.input.ends_with(char::is_whitespace) {
+            self.input.push(' ');
+        }
+        self.input.push_str(text);
+        self.pen.clear();
+        if let Some(hw) = &self.hw {
+            hw.clear();
+        }
+        self.pen_context();
+        self.focused = true;
+        self.ti_sync();
+        self.redraw();
+    }
+
+    /// "Use": the best reading goes into the question.
+    fn pen_use(&mut self) {
+        let text = self.pen.text().to_string();
+        self.pen_take(Report::Accepted, &text);
+    }
+
+    fn pen_pick(&mut self, i: usize) {
+        if let Some(t) = self.pen.candidates().get(i).cloned() {
+            self.pen_take(if i == 0 { Report::Accepted } else { Report::Picked(i as u32) }, &t);
+        }
+    }
+
+    /// The writing is thrown away.
+    fn pen_discard(&mut self) {
+        if !self.pen.is_empty() {
+            self.pen_report(Report::Discarded, "");
+        }
+        self.pen.clear();
+        if let Some(hw) = &self.hw {
+            hw.clear();
+        }
+        self.redraw();
     }
 
     // ---- what the person does ----
@@ -165,40 +320,190 @@ impl App {
     }
 
     fn send(&mut self) {
+        // the writing waiting to be confirmed goes in with the question
+        if self.pen_open && self.pen.has_text() {
+            self.pen_use();
+        }
         let text = self.input.trim().to_string();
-        if self.chat.busy() || text.is_empty() {
+        if self.chat.busy() || (text.is_empty() && self.images.is_empty()) {
             return;
+        }
+        self.notice = None;
+        if self.chat.speaking.is_some() {
+            self.silence();
         }
         // the same question again after a failure replaces the failed one
         if self.chat.failed_question() == Some(text.as_str()) {
             self.chat.turns.pop();
         }
-        self.chat.ask(&text);
-        let _ = self.cmd.send(Cmd::Ask(text));
+        let images = std::mem::take(&mut self.images);
+        self.chat.ask_with(&text, images.iter().map(|p| p.thumb.clone()).collect());
+        self.last_images = images.clone();
+        let _ = self.cmd.send(Cmd::Ask(Question { text, images, aloud: false }));
+        self.job = Job::Answer;
         self.input.clear();
         self.follow = true;
         self.stop_pending = false;
         self.request = None;
+        self.drop_audio = false;
         self.ti_sync();
+        self.pen_context();
         self.redraw();
     }
 
+    // ---- speaking and listening ----
+
+    /// The microphone button went down: record while it is held.
+    fn start_recording(&mut self) {
+        self.notice = None;
+        if self.chat.busy() || self.recorder.is_some() {
+            self.redraw();
+            return;
+        }
+        // speaking over the assistant silences it
+        self.silence();
+        match Recorder::start() {
+            Ok(r) => self.recorder = Some(r),
+            Err(e) => self.notice = Some(e.plain(true).to_string()),
+        }
+        self.redraw();
+    }
+
+    /// The button was let go: the recording is the question.
+    fn finish_recording(&mut self) {
+        let Some(rec) = self.recorder.take() else { return };
+        let r = match rec.finish() {
+            Ok(r) if r.peak() < 40 => Err(AudioError::Silent),
+            Ok(r) if r.samples.len() < r.rate as usize / 4 => {
+                self.notice = Some("That was too short. Hold the button while you speak.".into());
+                self.redraw();
+                return;
+            }
+            r => r,
+        };
+        match r {
+            Err(e) => self.notice = Some(e.plain(true).to_string()),
+            Ok(r) => {
+                if self.pen_open && self.pen.has_text() {
+                    self.pen_use();
+                }
+                let prefix = self.input.trim().to_string();
+                let images = std::mem::take(&mut self.images);
+                self.chat.ask_spoken(&prefix, images.iter().map(|p| p.thumb.clone()).collect());
+                self.last_images = images.clone();
+                let _ = self.cmd.send(Cmd::Voice(Voiced {
+                    rate: r.rate,
+                    pcm: r.pcm(),
+                    prefix,
+                    images,
+                    aloud: self.settings.aloud,
+                }));
+                self.job = Job::Transcribe;
+                self.input.clear();
+                self.follow = true;
+                self.stop_pending = false;
+                self.request = None;
+                self.drop_audio = false;
+                self.ti_sync();
+            }
+        }
+        self.redraw();
+    }
+
+    /// Reads the answer of turn `i` aloud.
+    fn read_aloud(&mut self, i: usize) {
+        let Some(text) = self.chat.readable(i).map(str::to_string) else { return };
+        if self.chat.busy() {
+            return;
+        }
+        self.silence();
+        self.notice = None;
+        self.chat.set_speaking(Some(i));
+        self.speech_turn = i;
+        self.job = Job::Speak(i);
+        self.request = None;
+        self.stop_pending = false;
+        self.drop_audio = false;
+        let _ = self.cmd.send(Cmd::Speak(text));
+        self.redraw();
+    }
+
+    /// Silences the speech at once: the sound stops and what the service still sends of it
+    /// is dropped. The request itself is stopped by [`App::stop`].
+    fn silence(&mut self) {
+        if let Some(p) = self.player.take() {
+            p.stop();
+        }
+        if self.chat.speaking.is_some() {
+            self.chat.set_speaking(None);
+            self.drop_audio = matches!(self.job, Job::Speak(_) | Job::Answer);
+        }
+    }
+
+    /// Speech arrived: it plays as it comes.
+    fn audio(&mut self, rate: u32, channels: u32, pcm: &[u8]) {
+        if self.drop_audio {
+            return;
+        }
+        if self.player.is_none() {
+            self.player_gen += 1;
+            let (gen, tx) = (self.player_gen, self.msg_tx.clone());
+            let tx2 = tx.clone();
+            match Player::start(rate.max(8000), move |r| {
+                let _ = match r {
+                    Ok(()) => tx.send(Msg::Spoken(gen)),
+                    Err(e) => tx.send(Msg::SoundFailed(e.plain(false).to_string())),
+                };
+            }) {
+                Ok(p) => self.player = Some(p),
+                Err(e) => {
+                    let _ = tx2;
+                    self.drop_audio = true;
+                    self.notice = Some(e.plain(false).to_string());
+                    return;
+                }
+            }
+            let turn = match self.job {
+                Job::Speak(i) => i,
+                _ => self.chat.turns.len().saturating_sub(1),
+            };
+            self.speech_turn = turn;
+            self.chat.set_speaking(Some(turn));
+            // the text of an answer is complete when its speech starts
+            if self.job == Job::Answer && self.chat.busy() {
+                self.chat.finish("finished");
+            }
+        }
+        if let Some(p) = &self.player {
+            let samples = audio::to_player_samples(pcm, rate, channels, p.rate());
+            p.push(&samples);
+        }
+    }
+
+    /// Stops what is going on: a recording, the speech, the answer or transcription.
     fn stop(&mut self) {
+        if let Some(r) = self.recorder.take() {
+            r.cancel();
+        }
+        self.silence();
         match (&mut self.canceller, &self.request) {
             (Some(c), Some(r)) => {
                 let _ = c.stop(r);
             }
             // the request has not been announced yet: stop it when it is
-            _ => self.stop_pending = true,
+            _ if self.job != Job::Idle => self.stop_pending = true,
+            _ => {}
         }
+        self.redraw();
     }
 
     fn new_conversation(&mut self) {
-        if self.chat.busy() {
+        if self.chat.busy() || self.job != Job::Idle {
             self.stop();
             self.new_after_stop = true;
             return;
         }
+        self.silence();
         self.chat.clear();
         let _ = self.cmd.send(Cmd::New);
         self.scroll = 0.0;
@@ -215,12 +520,14 @@ impl App {
             }
         }
         self.focused = true;
+        self.pen_context();
         self.ti_sync();
         self.redraw();
     }
 
     fn backspace(&mut self) {
         self.input.pop();
+        self.pen_context();
         self.ti_sync();
         self.redraw();
     }
@@ -233,18 +540,55 @@ impl App {
         }
     }
 
+    /// The system's file or screenshot dialog.
+    fn pick_image(&mut self, source: Source) {
+        if self.portal_open {
+            return;
+        }
+        self.notice = None;
+        self.portal_open = true;
+        let tx = self.msg_tx.clone();
+        portal::pick(source, move |p| {
+            let _ = tx.send(Msg::Picked(p));
+        });
+        self.redraw();
+    }
+
     fn tap(&mut self, x: f64, y: f64) {
         let hit = self.scene.hits.iter().find(|(r, _)| r.contains(x, y)).map(|(_, a)| *a);
+        if hit.is_some() && hit != Some(Action::Field) {
+            self.notice = None;
+        }
         match hit {
             Some(Action::New) => self.new_conversation(),
             Some(Action::SendStop) => {
-                if self.chat.busy() {
+                if self.chat.busy() || self.chat.speaking.is_some() || self.job != Job::Idle {
                     self.stop()
                 } else {
                     self.send()
                 }
             }
             Some(Action::Field) => self.focus(true),
+            Some(Action::Pen) => self.pen_toggle(),
+            Some(Action::Mic) => {} // acts on the touch going down
+            Some(Action::Image) => self.pick_image(Source::File),
+            Some(Action::Screenshot) => self.pick_image(Source::Screenshot),
+            Some(Action::Aloud) => {
+                self.settings.aloud = !self.settings.aloud;
+                self.settings.save();
+                self.redraw();
+            }
+            Some(Action::PenUse) => self.pen_use(),
+            Some(Action::PenClear) => self.pen_discard(),
+            Some(Action::Candidate(i)) => self.pen_pick(i),
+            Some(Action::ReadAloud(i)) => self.read_aloud(i),
+            Some(Action::StopReading) => self.stop(),
+            Some(Action::RemoveImage(i)) => {
+                if i < self.images.len() {
+                    self.images.remove(i);
+                }
+                self.redraw();
+            }
             None => self.focus(false),
         }
     }
@@ -254,6 +598,16 @@ impl App {
         self.scroll = (self.scroll + dy).clamp(0.0, max);
         self.follow = self.scroll >= max - 1.0;
         self.redraw();
+    }
+
+    /// What kind of request failed, for the words.
+    fn ask_kind(&self) -> Ask {
+        match self.job {
+            Job::Transcribe => Ask::Voice,
+            Job::Speak(_) => Ask::Speak,
+            _ if !self.last_images.is_empty() => Ask::Image,
+            _ => Ask::Text,
+        }
     }
 
     pub fn on_msg(&mut self, m: Msg) {
@@ -267,21 +621,85 @@ impl App {
                 }
             }
             Msg::Loading => self.chat.set_phase(Phase::Loading),
-            Msg::Running => self.chat.set_phase(Phase::Running),
+            Msg::Running => {
+                if self.job != Job::Transcribe {
+                    self.chat.set_phase(Phase::Running)
+                }
+            }
             Msg::Text(t) => self.chat.push_text(&t),
+            Msg::Transcript(t) => {
+                self.chat.transcribed(&t);
+                self.job = Job::Answer;
+                self.request = None;
+            }
+            Msg::Audio { rate, channels, pcm } => self.audio(rate, channels, &pcm),
             Msg::End(reason) => {
-                self.chat.finish(&reason);
+                match self.job {
+                    Job::Speak(_) => {}
+                    _ if self.chat.busy() => self.chat.finish(&reason),
+                    _ => {}
+                }
+                // no more speech follows: the player ends when it has played what it has
+                match &self.player {
+                    Some(p) => p.finish(),
+                    None => self.chat.set_speaking(None),
+                }
                 self.over();
             }
             Msg::Failed { code, permission } => {
-                self.chat.fail(plain(code.as_deref(), permission.as_deref()));
-                // the question stays: one tap on Send asks again
-                if self.input.trim().is_empty() {
-                    if let Some(q) = self.chat.failed_question() {
-                        self.input = q.to_string();
+                let words = if code.as_deref() == Some(HEARD_NOTHING) {
+                    "No words could be made out. Hold the button, speak, and let go to send."
+                } else {
+                    plain_for(self.ask_kind(), code.as_deref(), permission.as_deref())
+                };
+                match self.job {
+                    Job::Speak(_) => {
+                        self.notice = Some(words.to_string());
+                        if let Some(p) = self.player.take() {
+                            p.stop();
+                        }
+                        self.chat.set_speaking(None);
+                    }
+                    _ => {
+                        if self.chat.busy() || self.chat.transcribing() {
+                            self.chat.fail(words);
+                        } else {
+                            // the answer was complete and its speech failed
+                            self.notice = Some(words.to_string());
+                        }
+                        // the question stays: one tap on Send asks again
+                        if self.input.trim().is_empty() {
+                            if let Some(q) = self.chat.failed_question() {
+                                self.input = q.to_string();
+                                self.images = self.last_images.clone();
+                            }
+                        }
+                        match &self.player {
+                            Some(p) => p.finish(),
+                            None => self.chat.set_speaking(None),
+                        }
                     }
                 }
                 self.over();
+            }
+            Msg::Spoken(gen) => {
+                if gen == self.player_gen {
+                    self.player = None;
+                    self.chat.set_speaking(None);
+                }
+            }
+            Msg::SoundFailed(words) => {
+                self.player = None;
+                self.chat.set_speaking(None);
+                self.notice = Some(words);
+            }
+            Msg::Picked(p) => {
+                self.portal_open = false;
+                match p {
+                    Pick::Image(img) => self.images.push(img),
+                    Pick::Cancelled => {}
+                    Pick::Failed(words) => self.notice = Some(words.to_string()),
+                }
             }
         }
         self.redraw();
@@ -290,7 +708,9 @@ impl App {
     fn over(&mut self) {
         self.request = None;
         self.stop_pending = false;
+        self.job = Job::Idle;
         if std::mem::take(&mut self.new_after_stop) {
+            self.silence();
             self.chat.clear();
             let _ = self.cmd.send(Cmd::New);
             self.scroll = 0.0;
@@ -337,9 +757,19 @@ impl App {
         let s = self.scale();
         let (w, h) = self.size;
         let (bw, bh) = ((w * s).round() as i32, (h * s).round() as i32);
-        let view = View { chat: &self.chat, input: &self.input, focused: self.focused, scroll: self.scroll, w, h };
+        let compose = self.compose();
+        let view = View {
+            chat: &self.chat,
+            input: &self.input,
+            focused: self.focused,
+            scroll: self.scroll,
+            w,
+            h,
+            compose: &compose,
+        };
         let (scene, scroll) = build_follow(&mut self.measure, &view, self.follow);
         self.scroll = scroll;
+        self.pen_area(scene.pad);
 
         let resized = self.canvas.as_ref().map(|c| (c.width(), c.height())) != Some((bw, bh));
         let dmg = if resized { vec![scene.window] } else { damage(&self.scene, &scene) };
@@ -413,6 +843,22 @@ impl App {
         self.frame_pending = true;
         self.window.commit();
         self.scene = scene;
+    }
+
+    /// What goes into the next question besides its words, and the state of its controls.
+    fn compose(&self) -> Compose {
+        Compose {
+            images: self.images.iter().map(|p| p.thumb.clone()).collect(),
+            pen: self.pen_open.then(|| PenView {
+                ink: self.pen.ink(),
+                text: self.pen.text().to_string(),
+                candidates: self.pen.candidates().to_vec(),
+                available: self.hw.is_some() && self.hw_text,
+            }),
+            listening: self.recorder.is_some(),
+            notice: self.notice.clone(),
+            aloud: self.settings.aloud,
+        }
     }
 
     /// A buffer the compositor is not holding.
@@ -599,6 +1045,7 @@ impl KeyboardHandler for App {
 
 impl App {
     fn down(&mut self, id: i32, x: f64, y: f64) {
+        let mic = self.scene.hits.iter().find(|(r, _)| r.contains(x, y)).map(|(_, a)| *a) == Some(Action::Mic);
         self.gesture = Gesture {
             active: true,
             id,
@@ -606,7 +1053,11 @@ impl App {
             last_y: y,
             in_view: self.scene.viewport.contains(x, y),
             dragging: false,
+            mic,
         };
+        if mic {
+            self.start_recording();
+        }
     }
     fn moved(&mut self, id: i32, y: f64) {
         let g = &mut self.gesture;
@@ -624,7 +1075,9 @@ impl App {
     }
     fn up(&mut self, id: i32, x: f64, y: f64) {
         let g = std::mem::take(&mut self.gesture);
-        if g.active && g.id == id && !g.dragging {
+        if g.active && g.id == id && g.mic {
+            self.finish_recording();
+        } else if g.active && g.id == id && !g.dragging {
             self.tap(x, y);
         }
     }
@@ -658,7 +1111,12 @@ impl TouchHandler for App {
     fn shape(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_touch::WlTouch, _: i32, _: f64, _: f64) {}
     fn orientation(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_touch::WlTouch, _: i32, _: f64) {}
     fn cancel(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_touch::WlTouch) {
-        self.gesture = Gesture::default();
+        if std::mem::take(&mut self.gesture).mic {
+            if let Some(r) = self.recorder.take() {
+                r.cancel();
+            }
+            self.redraw();
+        }
     }
 }
 
@@ -763,6 +1221,38 @@ impl Dispatch<ZwpTextInputV3, ()> for App {
     }
 }
 
+impl Dispatch<GlassineHandwritingManagerV1, ()> for App {
+    fn event(
+        app: &mut Self,
+        _: &GlassineHandwritingManagerV1,
+        e: hw_manager::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let hw_manager::Event::Capabilities { capabilities } = e {
+            let caps = capabilities.into_result().map(|c| c.bits()).unwrap_or(0);
+            app.hw_text = caps & 4u32 != 0;
+            app.redraw();
+        }
+    }
+}
+
+impl Dispatch<GlassineHandwritingV1, ()> for App {
+    fn event(
+        app: &mut Self,
+        _: &GlassineHandwritingV1,
+        e: hw_pen::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if app.pen.event(e) {
+            app.redraw();
+        }
+    }
+}
+
 delegate_noop!(App: WpFractionalScaleManagerV1);
 delegate_noop!(App: WpViewporter);
 delegate_noop!(App: WpViewport);
@@ -787,7 +1277,7 @@ where
     globals.bind::<I, D, ()>(qh, 1..=1, ()).ok()
 }
 
-pub fn run(cmd: Sender<Cmd>, rx: channel::Channel<Msg>) -> Result<(), String> {
+pub fn run(cmd: Sender<Cmd>, rx: channel::Channel<Msg>, msg_tx: channel::Sender<Msg>) -> Result<(), String> {
     let conn = Connection::connect_to_env().map_err(|e| format!("no Wayland display: {e}"))?;
     let (globals, queue) = registry_queue_init(&conn).map_err(|e| e.to_string())?;
     let qh = queue.handle();
@@ -829,6 +1319,7 @@ pub fn run(cmd: Sender<Cmd>, rx: channel::Channel<Msg>) -> Result<(), String> {
         seat_state: SeatState::new(&globals, &qh),
         output_state: OutputState::new(&globals, &qh),
         shm,
+        compositor,
         window,
         pool,
         qh: qh.clone(),
@@ -864,10 +1355,28 @@ pub fn run(cmd: Sender<Cmd>, rx: channel::Channel<Msg>) -> Result<(), String> {
         follow: true,
         gesture: Gesture::default(),
         cmd,
+        msg_tx,
         canceller: None,
         request: None,
         stop_pending: false,
         new_after_stop: false,
+        settings: Settings::load(),
+        job: Job::Idle,
+        images: Vec::new(),
+        last_images: Vec::new(),
+        notice: None,
+        portal_open: false,
+        recorder: None,
+        player: None,
+        player_gen: 0,
+        drop_audio: false,
+        speech_turn: 0,
+        hw_manager: bind(&globals, &qh),
+        hw_text: false,
+        hw: None,
+        pen_open: false,
+        pen: Pen::default(),
+        pad_area: None,
     };
     while !app.exit {
         event_loop.dispatch(None, &mut app).map_err(|e| e.to_string())?;

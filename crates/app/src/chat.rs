@@ -2,6 +2,8 @@
 //! The conversation as the app shows it: the questions, the answers as they grow, and the plain
 //! words for everything that can go wrong (spec 002 FR-004, FR-010).
 
+use crate::media::Thumb;
+
 /// What the service is doing for the question that is running.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Phase {
@@ -11,11 +13,17 @@ pub enum Phase {
     Loading,
     /// the answer is coming in
     Running,
+    /// a spoken question is being turned into words
+    Transcribing,
 }
 
 #[derive(Clone, Debug, Default)]
 pub struct Turn {
     pub question: String,
+    /// the small pictures of the images that went with the question
+    pub images: Vec<Thumb>,
+    /// the question was spoken (its answer is read aloud when the person wants that)
+    pub spoken: bool,
     /// everything the service sent so far
     pub answer: String,
     /// how many bytes of `answer` are shown: whole words only, until the answer is over
@@ -32,6 +40,8 @@ pub struct Chat {
     pub turns: Vec<Turn>,
     /// the phase of the last turn while it runs
     pub phase: Option<Phase>,
+    /// the turn whose answer is being read aloud
+    pub speaking: Option<usize>,
 }
 
 impl Chat {
@@ -41,8 +51,42 @@ impl Chat {
 
     /// A new question; its answer starts empty.
     pub fn ask(&mut self, question: &str) {
-        self.turns.push(Turn { question: question.trim().to_string(), ..Turn::default() });
+        self.ask_with(question, Vec::new());
+    }
+
+    /// A new question with images.
+    pub fn ask_with(&mut self, question: &str, images: Vec<Thumb>) {
+        self.turns.push(Turn { question: question.trim().to_string(), images, ..Turn::default() });
         self.phase = Some(Phase::Waiting);
+    }
+
+    /// A spoken question: its words are not known until they are transcribed.
+    pub fn ask_spoken(&mut self, prefix: &str, images: Vec<Thumb>) {
+        self.turns.push(Turn { question: prefix.trim().to_string(), images, spoken: true, ..Turn::default() });
+        self.phase = Some(Phase::Transcribing);
+    }
+
+    /// The words of a spoken question arrived (after what was typed or written before).
+    pub fn transcribed(&mut self, words: &str) {
+        if let Some(t) = self.last() {
+            let mut q = t.question.trim().to_string();
+            if !q.is_empty() {
+                q.push(' ');
+            }
+            q.push_str(words.trim());
+            t.question = q;
+        }
+        self.phase = Some(Phase::Waiting);
+    }
+
+    /// Whether the last turn's question is still being turned into words.
+    pub fn transcribing(&self) -> bool {
+        self.phase == Some(Phase::Transcribing)
+    }
+
+    /// The answer of turn `i` is being read aloud (`None`: silence).
+    pub fn set_speaking(&mut self, i: Option<usize>) {
+        self.speaking = i;
     }
 
     pub fn clear(&mut self) {
@@ -97,7 +141,15 @@ impl Chat {
 
     /// The question of the last turn when that one failed, to put it back in the input.
     pub fn failed_question(&self) -> Option<&str> {
-        self.turns.last().filter(|t| t.error.is_some()).map(|t| t.question.as_str())
+        self.turns.last().filter(|t| t.error.is_some() && !t.question.is_empty()).map(|t| t.question.as_str())
+    }
+
+    /// The text of an answer that can be read aloud: it is over, there is text.
+    pub fn readable(&self, i: usize) -> Option<&str> {
+        self.turns
+            .get(i)
+            .filter(|t| t.finished && t.error.is_none() && !t.answer.trim().is_empty())
+            .map(|t| t.answer.trim())
     }
 }
 
@@ -105,6 +157,33 @@ impl Chat {
 /// white space.
 pub fn reveal(answer: &str) -> usize {
     answer.char_indices().rev().find(|(_, c)| c.is_whitespace()).map(|(i, c)| i + c.len_utf8()).unwrap_or(0)
+}
+
+/// What a request was for: the words of "the installed model can't do that" depend on it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ask {
+    Text,
+    Image,
+    Voice,
+    Speak,
+}
+
+/// [`plain`], for what the request was about: an `unsupported` or `too-large` refusal says
+/// which part the installed model or the service did not take.
+pub fn plain_for(ask: Ask, code: Option<&str>, permission: Option<&str>) -> &'static str {
+    match (ask, code) {
+        (Ask::Image, Some("unsupported")) => "The installed model can't look at images. Ask with words only.",
+        (Ask::Voice, Some("unsupported")) => {
+            "The installed model can't understand speech. Type or write your question."
+        }
+        (Ask::Speak, Some("unsupported")) => "The installed model has no voice to read aloud.",
+        (Ask::Image, Some("too-large")) => "That image is too large to send. Choose a smaller one.",
+        (Ask::Voice, Some("too-large")) => "That recording is too long. Hold the button for a shorter question.",
+        (Ask::Speak, Some("too-large")) => "That answer is too long to read aloud at once.",
+        (Ask::Voice, Some("bad-request")) => "The recording could not be understood. Hold the button and try again.",
+        (Ask::Image, Some("bad-request")) => "The image could not be read. Choose another one.",
+        _ => plain(code, permission),
+    }
 }
 
 /// What the person reads for a failure of the service: what happened and what they can do

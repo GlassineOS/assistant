@@ -2,7 +2,8 @@
 //! The service thread against a small fake of the service (one socket, the lines of
 //! docs/service.md): the messages the window gets for an answer, a refusal and a stop.
 
-use glassine_assistant_app::service::{spawn, Cmd, Msg};
+use glassine_assistant_app::media;
+use glassine_assistant_app::service::{spawn, Cmd, Msg, Question, Voiced};
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -38,7 +39,9 @@ fn serve(
                 let id = req["id"].clone();
                 match req["method"].as_str() {
                     Some("conversation.open") => say(&mut s, json!({"id": id, "result": {"conversation": "c1"}})),
-                    Some("conversation.turn") => turn(&mut s, &mut next, &json!({"id": id, "params": req["params"]})),
+                    Some("conversation.turn") | Some("request.start") => {
+                        turn(&mut s, &mut next, &json!({"id": id, "params": req["params"]}))
+                    }
                     Some("conversation.close") => say(&mut s, json!({"id": id, "result": {}})),
                     _ => say(&mut s, json!({"id": id, "result": {}})),
                 }
@@ -59,6 +62,9 @@ fn collect(rx: &Receiver<Msg>, until_end: bool) -> Vec<String> {
             Msg::Text(t) => (format!("text {t}"), false),
             Msg::End(r) => (format!("end {r}"), true),
             Msg::Failed { code, permission } => (format!("failed {code:?} {permission:?}"), true),
+            Msg::Transcript(t) => (format!("transcript {t}"), false),
+            Msg::Audio { rate, channels, pcm } => (format!("audio {rate} {channels} {}", pcm.len()), false),
+            _ => ("other".to_string(), false),
         };
         out.push(s);
         if last && until_end {
@@ -85,7 +91,7 @@ fn an_answer_arrives_as_loading_running_and_text() {
     let cmd = spawn(move |m| {
         let _ = tx.send(m);
     });
-    cmd.send(Cmd::Ask("Hi there".into())).unwrap();
+    cmd.send(Cmd::Ask(Question::text("Hi there"))).unwrap();
     assert_eq!(
         collect(&rx, true),
         ["connected", "started r1", "loading", "running", "text Hello wor", "text ld", "end finished"]
@@ -101,7 +107,7 @@ fn a_refusal_of_the_service_is_a_failure_with_its_code() {
     let cmd = spawn(move |m| {
         let _ = tx.send(m);
     });
-    cmd.send(Cmd::Ask("Hi".into())).unwrap();
+    cmd.send(Cmd::Ask(Question::text("Hi"))).unwrap();
     assert_eq!(collect(&rx, true), ["connected", "failed Some(\"not-enough-memory\") None"]);
 }
 
@@ -115,7 +121,7 @@ fn an_error_after_the_start_is_a_failure_too() {
     let cmd = spawn(move |m| {
         let _ = tx.send(m);
     });
-    cmd.send(Cmd::Ask("Hi".into())).unwrap();
+    cmd.send(Cmd::Ask(Question::text("Hi"))).unwrap();
     assert_eq!(collect(&rx, true), ["connected", "started r1", "failed Some(\"unavailable\") None"]);
 }
 
@@ -138,7 +144,7 @@ fn stopping_goes_over_the_second_handle_while_the_answer_runs() {
     let cmd = spawn(move |m| {
         let _ = tx.send(m);
     });
-    cmd.send(Cmd::Ask("Tell a story".into())).unwrap();
+    cmd.send(Cmd::Ask(Question::text("Tell a story"))).unwrap();
     let mut canceller = None;
     let mut request = None;
     let mut seen = Vec::new();
@@ -158,4 +164,224 @@ fn stopping_goes_over_the_second_handle_while_the_answer_runs() {
         }
     }
     assert_eq!(seen, ["text Long ", "end stopped"]);
+}
+
+fn png() -> Vec<u8> {
+    let img = image::RgbImage::from_fn(40, 30, |x, y| image::Rgb([x as u8 * 6, y as u8 * 8, 100]));
+    let mut out = std::io::Cursor::new(Vec::new());
+    img.write_to(&mut out, image::ImageFormat::Png).unwrap();
+    out.into_inner()
+}
+
+fn b64(bytes: &[u8]) -> String {
+    glassine_assistant_client::b64::encode(bytes)
+}
+
+#[test]
+fn an_image_question_sends_the_image_with_the_words() {
+    let sent = std::sync::Arc::new(Mutex::new(None));
+    let s2 = sent.clone();
+    let _g = serve("image", move |s, _, turn| {
+        *s2.lock().unwrap() = Some(turn["params"].clone());
+        say(s, json!({"id": turn["id"], "result": {"request": "r1"}}));
+        say(s, json!({"event": "piece", "request": "r1", "index": 0, "kind": "text", "text": "A harbour. "}));
+        say(s, json!({"event": "end", "request": "r1", "reason": "finished", "compute_ms": 3}));
+    });
+    let (tx, rx) = channel();
+    let cmd = spawn(move |m| {
+        let _ = tx.send(m);
+    });
+    let picked = media::load("harbour.png", png()).unwrap();
+    cmd.send(Cmd::Ask(Question { text: "What is this?".into(), images: vec![picked], aloud: false })).unwrap();
+    assert_eq!(collect(&rx, true), ["connected", "started r1", "text A harbour. ", "end finished"]);
+    let p = sent.lock().unwrap().take().unwrap();
+    assert_eq!(p["input"]["text"], "What is this?");
+    assert_eq!(p["input"]["images"][0]["format"], "png");
+    let data = glassine_assistant_client::b64::decode(p["input"]["images"][0]["data"].as_str().unwrap()).unwrap();
+    assert_eq!(data, png(), "the file itself is sent");
+    assert!(p["options"].get("speak").is_none());
+}
+
+#[test]
+fn an_image_alone_is_a_question() {
+    let sent = std::sync::Arc::new(Mutex::new(None));
+    let s2 = sent.clone();
+    let _g = serve("image-only", move |s, _, turn| {
+        *s2.lock().unwrap() = Some(turn["params"].clone());
+        say(s, json!({"id": turn["id"], "error": {"code": "unsupported", "message": "x"}}));
+    });
+    let (tx, rx) = channel();
+    let cmd = spawn(move |m| {
+        let _ = tx.send(m);
+    });
+    let picked = media::load("a.png", png()).unwrap();
+    cmd.send(Cmd::Ask(Question { text: String::new(), images: vec![picked], aloud: false })).unwrap();
+    assert_eq!(collect(&rx, true), ["connected", "failed Some(\"unsupported\") None"]);
+    let p = sent.lock().unwrap().take().unwrap();
+    assert!(p["input"].get("text").is_none() && p["input"]["images"].as_array().unwrap().len() == 1);
+}
+
+#[test]
+fn a_spoken_question_is_transcribed_and_then_asked() {
+    let seen = std::sync::Arc::new(Mutex::new(Vec::new()));
+    let s2 = seen.clone();
+    let _g = serve("voice", move |s, _, req| {
+        s2.lock().unwrap().push(req["params"].clone());
+        if req["params"]["capability"] == "transcribe" {
+            say(s, json!({"id": req["id"], "result": {"request": "r1"}}));
+            say(s, json!({"event": "state", "request": "r1", "state": "running"}));
+            say(s, json!({"event": "piece", "request": "r1", "index": 0, "kind": "partial", "text": "what ti"}));
+            say(s, json!({"event": "piece", "request": "r1", "index": 1, "kind": "text", "text": "what time is it"}));
+            say(s, json!({"event": "end", "request": "r1", "reason": "finished", "compute_ms": 3}));
+        } else {
+            say(s, json!({"id": req["id"], "result": {"request": "r2"}}));
+            say(s, json!({"event": "piece", "request": "r2", "index": 0, "kind": "text", "text": "Noon. "}));
+            say(
+                s,
+                json!({"event": "piece", "request": "r2", "index": 1, "kind": "audio", "format": "pcm_s16le", "rate": 24000, "channels": 1, "data": b64(&[1, 0, 2, 0]), "text": "Noon."}),
+            );
+            say(s, json!({"event": "end", "request": "r2", "reason": "finished", "compute_ms": 3}));
+        }
+    });
+    let (tx, rx) = channel();
+    let cmd = spawn(move |m| {
+        let _ = tx.send(m);
+    });
+    let pcm: Vec<u8> = (0..1600i16).flat_map(|s| s.to_le_bytes()).collect();
+    cmd.send(Cmd::Voice(Voiced {
+        rate: 16000,
+        pcm: pcm.clone(),
+        prefix: "Please".into(),
+        images: vec![],
+        aloud: true,
+    }))
+    .unwrap();
+    assert_eq!(
+        collect(&rx, true),
+        [
+            "connected",
+            "started r1",
+            "running",
+            "transcript what time is it",
+            "started r2",
+            "text Noon. ",
+            "audio 24000 1 4",
+            "end finished"
+        ]
+    );
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen[0]["capability"], "transcribe");
+    assert_eq!(seen[0]["input"]["audio"]["format"], "pcm_s16le");
+    assert_eq!(seen[0]["input"]["audio"]["rate"], 16000);
+    let sent = glassine_assistant_client::b64::decode(seen[0]["input"]["audio"]["data"].as_str().unwrap()).unwrap();
+    assert_eq!(sent, pcm, "the recording is sent as recorded");
+    // what was written before it and what was said are one question, spoken answer asked for
+    assert_eq!(seen[1]["input"]["text"], "Please what time is it");
+    assert_eq!(seen[1]["options"]["speak"], true);
+}
+
+#[test]
+fn a_recording_without_words_is_a_plain_failure_and_asks_nothing() {
+    let n = std::sync::Arc::new(Mutex::new(0));
+    let n2 = n.clone();
+    let _g = serve("silence", move |s, _, req| {
+        *n2.lock().unwrap() += 1;
+        say(s, json!({"id": req["id"], "result": {"request": "r1"}}));
+        say(s, json!({"event": "piece", "request": "r1", "index": 0, "kind": "text", "text": "  "}));
+        say(s, json!({"event": "end", "request": "r1", "reason": "finished", "compute_ms": 1}));
+    });
+    let (tx, rx) = channel();
+    let cmd = spawn(move |m| {
+        let _ = tx.send(m);
+    });
+    cmd.send(Cmd::Voice(Voiced {
+        rate: 16000,
+        pcm: vec![0; 3200],
+        prefix: String::new(),
+        images: vec![],
+        aloud: false,
+    }))
+    .unwrap();
+    assert_eq!(collect(&rx, true), ["connected", "started r1", "failed Some(\"heard-nothing\") None"]);
+    assert_eq!(*n.lock().unwrap(), 1, "no question was sent after the empty transcript");
+}
+
+#[test]
+fn reading_aloud_sends_the_text_and_delivers_the_speech_sentence_by_sentence() {
+    let sent = std::sync::Arc::new(Mutex::new(None));
+    let s2 = sent.clone();
+    let _g = serve("speak", move |s, _, req| {
+        *s2.lock().unwrap() = Some(req["params"].clone());
+        say(s, json!({"id": req["id"], "result": {"request": "r1"}}));
+        for (i, t) in ["One.", "Two."].iter().enumerate() {
+            say(
+                s,
+                json!({"event": "piece", "request": "r1", "index": i, "kind": "audio", "format": "pcm_s16le", "rate": 24000, "channels": 1, "data": b64(&[0, 1, 0, 1]), "text": t}),
+            );
+        }
+        say(s, json!({"event": "end", "request": "r1", "reason": "finished", "compute_ms": 1}));
+    });
+    let (tx, rx) = channel();
+    let cmd = spawn(move |m| {
+        let _ = tx.send(m);
+    });
+    cmd.send(Cmd::Speak("One. Two.".into())).unwrap();
+    assert_eq!(collect(&rx, true), ["connected", "started r1", "audio 24000 1 4", "audio 24000 1 4", "end finished"]);
+    let p = sent.lock().unwrap().take().unwrap();
+    assert_eq!((p["capability"].as_str(), p["input"]["text"].as_str()), (Some("speak"), Some("One. Two.")));
+}
+
+#[test]
+fn stopping_the_reading_stops_it_at_the_service() {
+    let _g = serve("speak-stop", |s, next, req| {
+        say(s, json!({"id": req["id"], "result": {"request": "r1"}}));
+        say(
+            s,
+            json!({"event": "piece", "request": "r1", "index": 0, "kind": "audio", "format": "pcm_s16le", "rate": 24000, "channels": 1, "data": b64(&[0, 1]), "text": "One."}),
+        );
+        while let Some(m) = next() {
+            if m["method"] == "request.stop" {
+                assert_eq!(m["params"]["request"], "r1");
+                say(s, json!({"id": m["id"], "result": {}}));
+                say(s, json!({"event": "end", "request": "r1", "reason": "stopped", "compute_ms": 1}));
+                return;
+            }
+        }
+    });
+    let (tx, rx) = channel();
+    let cmd = spawn(move |m| {
+        let _ = tx.send(m);
+    });
+    cmd.send(Cmd::Speak("One. Two. Three.".into())).unwrap();
+    let (mut canceller, mut request) = (None, None);
+    let mut seen = Vec::new();
+    while let Ok(m) = rx.recv_timeout(Duration::from_secs(5)) {
+        match m {
+            Msg::Connected(c) => canceller = Some(c),
+            Msg::Started(r) => request = Some(r),
+            Msg::Audio { .. } => {
+                seen.push("audio".to_string());
+                canceller.as_mut().unwrap().stop(request.as_ref().unwrap()).unwrap();
+            }
+            Msg::End(r) => {
+                seen.push(format!("end {r}"));
+                break;
+            }
+            _ => panic!("unexpected"),
+        }
+    }
+    assert_eq!(seen, ["audio", "end stopped"]);
+}
+
+#[test]
+fn a_refusal_of_speech_is_a_failure_with_its_code() {
+    let _g = serve("speak-unsupported", |s, _, req| {
+        say(s, json!({"id": req["id"], "error": {"code": "unsupported", "message": "no voice"}}));
+    });
+    let (tx, rx) = channel();
+    let cmd = spawn(move |m| {
+        let _ = tx.send(m);
+    });
+    cmd.send(Cmd::Speak("Hello.".into())).unwrap();
+    assert_eq!(collect(&rx, true), ["connected", "failed Some(\"unsupported\") None"]);
 }

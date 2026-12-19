@@ -58,7 +58,8 @@ docker-image:
 
 # no cargo on the host: run the check in the pinned image, as the person's own user
 docker-check: docker-image
-	docker run --rm --user $$(id -u):$$(id -g) -v $$PWD:/w -w /w -e HOME=/tmp -e CARGO_HOME=/w/.cargo-home $(IMAGE) make check
+	docker run --rm --user $$(id -u):$$(id -g) -v $$PWD:/w -w /w -v /etc/passwd:/etc/passwd:ro -e GLASSINE_REQUIRE_BUS=1 \
+	  -e HOME=/tmp -e CARGO_HOME=/w/.cargo-home $(IMAGE) make check
 
 # the app for aarch64 musl (Alpine), cross-built without emulation into OUT (default out/aarch64);
 # runs as root in the image, needs the network (Alpine packages, the UI library's sources)

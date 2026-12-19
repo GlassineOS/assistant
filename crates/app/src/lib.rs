@@ -3,10 +3,17 @@
 //!
 //! `chat` is what the person sees and says, `scene` lays the window out as a list of shapes and
 //! tells which rectangles changed, `paint` draws them with the GlassineOS UI library, `service`
-//! talks to the assistant service through its client library, and `wl` is the Wayland window.
+//! talks to the assistant service through its client library, `pen` (the handwriting interface),
+//! `audio` (PipeWire), `portal` (file chooser, screenshot) and `media` (images) are the other ways
+//! of asking and answering, and `wl` is the Wayland window.
 
+pub mod audio;
 pub mod chat;
+pub mod media;
 pub mod paint;
+pub mod pen;
+pub mod portal;
 pub mod scene;
 pub mod service;
+pub mod settings;
 pub mod wl;

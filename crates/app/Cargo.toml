@@ -15,6 +15,12 @@ smithay-client-toolkit = "0.20"
 wayland-client = "0.31"
 wayland-protocols = { version = "0.32", features = ["client", "unstable", "staging"] }
 serde_json = "1"
+pipewire = "0.10"
+ashpd = { version = "0.12", default-features = false, features = ["async-std"] }
+pollster = "0.4"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+wayland-scanner = "0.31"
+bitflags = "2"
 
 [lib]
 name = "glassine_assistant_app"
@@ -23,3 +29,8 @@ path = "src/lib.rs"
 [[bin]]
 name = "glassine-assistant-app"
 path = "src/main.rs"
+
+[dev-dependencies]
+async-io = "2"
+wayland-protocols-wlr = { version = "0.3", features = ["client"] }
+zbus = { version = "5", default-features = false, features = ["async-io"] }

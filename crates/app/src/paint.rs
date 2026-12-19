@@ -85,7 +85,7 @@ impl Measure for UiMeasure {
     }
 }
 
-fn item(p: &Paint, v: Voice, it: &Item) {
+fn item(cr: &cairo::Context, p: &Paint, v: Voice, it: &Item) {
     match &it.shape {
         Shape::Fill(r) => p.fill_rect(r.x, r.y, r.w, r.h, v.screen_bg()),
         Shape::Box(r, k) => p.draw_box(r.x, r.y, r.w, r.h, &box_style(v, *k)),
@@ -94,12 +94,63 @@ fn item(p: &Paint, v: Voice, it: &Item) {
             p.text(&font(v, *f), text, *x, *y, a, 0.0, colour(v, *c));
         }
         Shape::Bar(r, c) => p.fill_rect(r.x, r.y, r.w, r.h, colour(v, *c)),
+        Shape::Thumb(r, t) => thumb(cr, v, *r, t),
+        Shape::Ink(ink) => {
+            let c = v.ink();
+            let _ = cr.save();
+            cr.set_source_rgba(
+                (c >> 16 & 255) as f64 / 255.0,
+                (c >> 8 & 255) as f64 / 255.0,
+                (c & 255) as f64 / 255.0,
+                1.0,
+            );
+            cr.set_line_width(2.2);
+            cr.set_line_cap(cairo::LineCap::Round);
+            cr.set_line_join(cairo::LineJoin::Round);
+            let mut pts = ink.pts.iter();
+            if let Some(&(x, y)) = pts.next() {
+                cr.move_to(x as f64, y as f64);
+                if ink.pts.len() == 1 {
+                    cr.line_to(x as f64 + 0.1, y as f64);
+                }
+                for &(x, y) in pts {
+                    cr.line_to(x as f64, y as f64);
+                }
+                let _ = cr.stroke();
+            }
+            let _ = cr.restore();
+        }
         Shape::Icon { name, cx, cy, px } => {
             if !p.icon(name, *px, *cx, *cy, v.ink()) {
                 p.icon_material("warning", *px, *cx, *cy, v.ink());
             }
         }
     }
+}
+
+/// The small greyscale picture of an image, with a thin frame.
+fn thumb(cr: &cairo::Context, v: Voice, r: Rect, t: &crate::media::Thumb) {
+    let stride = t.w as usize * 4;
+    let mut data = vec![0u8; stride * t.h as usize];
+    for (i, g) in t.grey.iter().enumerate() {
+        let o = i * 4;
+        data[o..o + 4].copy_from_slice(&[*g, *g, *g, 255]);
+    }
+    let Ok(surf) =
+        cairo::ImageSurface::create_for_data(data, cairo::Format::Rgb24, t.w as i32, t.h as i32, stride as i32)
+    else {
+        return;
+    };
+    let _ = cr.save();
+    let _ = cr.set_source_surface(&surf, r.x, r.y);
+    cr.rectangle(r.x, r.y, r.w, r.h);
+    let _ = cr.fill();
+    let c = v.sub();
+    cr.set_source_rgba((c >> 16 & 255) as f64 / 255.0, (c >> 8 & 255) as f64 / 255.0, (c & 255) as f64 / 255.0, 1.0);
+    cr.set_line_width(1.0);
+    cr.rectangle(r.x - 0.5, r.y - 0.5, r.w + 1.0, r.h + 1.0);
+    let _ = cr.stroke();
+    let _ = cr.restore();
 }
 
 /// Draws what is inside `damage` (window units) of `scene` onto `cr`, which is at the
@@ -117,10 +168,10 @@ pub fn paint(cr: &cairo::Context, v: Voice, scene: &Scene, damage: &[Rect]) {
                 let vp = scene.viewport;
                 cr.rectangle(vp.x, vp.y, vp.w, vp.h);
                 cr.clip();
-                item(&p, v, it);
+                item(cr, &p, v, it);
                 let _ = cr.restore();
             } else {
-                item(&p, v, it);
+                item(cr, &p, v, it);
             }
         }
         let _ = cr.restore();

@@ -5,6 +5,8 @@
 //! it draws and damages only those.
 
 use crate::chat::{Chat, Phase};
+use crate::media::Thumb;
+use std::sync::Arc;
 
 pub const PAD: f64 = 16.0;
 pub const BAR_H: f64 = 56.0;
@@ -15,6 +17,8 @@ const GAP: f64 = 12.0;
 const BOX_REACH: f64 = 12.0;
 /// the lines of the input that show; more scroll to the end
 const INPUT_LINES: usize = 4;
+/// the height of the row of the small pictures above the input
+const THUMB_ROW: f64 = 64.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Default)]
 pub struct Rect {
@@ -97,6 +101,10 @@ pub enum Shape {
         cy: f64,
         px: f64,
     },
+    /// a small picture of an image of the question
+    Thumb(Rect, Thumb),
+    /// a stroke of the pen
+    Ink(Ink),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -113,7 +121,70 @@ pub enum Action {
     New,
     SendStop,
     Field,
+    /// the pen writing area is shown or hidden
+    Pen,
+    /// hold to record a spoken question (acts on the touch going down, not on the tap)
+    Mic,
+    Image,
+    Screenshot,
+    /// the setting: read the answers of spoken questions aloud
+    Aloud,
+    /// the pen's writing goes into the question
+    PenUse,
+    PenClear,
+    /// candidate `i` of the pen's reading
+    Candidate(usize),
+    /// read the answer of turn `i` aloud
+    ReadAloud(usize),
+    /// silence the reading
+    StopReading,
+    /// take image `i` off the question
+    RemoveImage(usize),
 }
+
+/// A stroke of the pen, to draw as a line.
+#[derive(Clone, Debug)]
+pub struct Ink {
+    pub id: u32,
+    pub n: usize,
+    pub pts: Arc<Vec<(f32, f32)>>,
+}
+
+impl PartialEq for Ink {
+    fn eq(&self, o: &Ink) -> bool {
+        self.id == o.id && self.n == o.n
+    }
+}
+
+/// The pen's writing area as it is shown.
+#[derive(Clone, Debug, Default)]
+pub struct PenView {
+    pub ink: Vec<Ink>,
+    /// what was read, to check (the reading while writing, the best candidate at a pause)
+    pub text: String,
+    /// the candidates to pick from, the best first
+    pub candidates: Vec<String>,
+    /// the system's handwriting is there (else the area says it is not)
+    pub available: bool,
+}
+
+/// What goes into the next question besides its text, and the state of the input controls.
+#[derive(Clone, Debug, Default)]
+pub struct Compose {
+    pub images: Vec<Thumb>,
+    /// the writing area, when it is open
+    pub pen: Option<PenView>,
+    /// the microphone button is held
+    pub listening: bool,
+    /// a plain-words note about a device (no microphone, a dialog that failed)
+    pub notice: Option<String>,
+    /// the setting: read the answers of spoken questions aloud
+    pub aloud: bool,
+}
+
+/// Nothing composed (tests, and the start).
+pub static NO_COMPOSE: Compose =
+    Compose { images: Vec::new(), pen: None, listening: false, notice: None, aloud: false };
 
 /// What the layout needs from the drawing library: widths and line heights of text.
 pub trait Measure {
@@ -128,6 +199,7 @@ pub struct View<'a> {
     pub scroll: f64,
     pub w: f64,
     pub h: f64,
+    pub compose: &'a Compose,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -139,6 +211,8 @@ pub struct Scene {
     /// the height of the whole conversation
     pub content_h: f64,
     pub window: Rect,
+    /// where the pen writes (the writing area), when it is open
+    pub pad: Option<Rect>,
 }
 
 /// Greedy wrapping into lines of at most `width`; a word longer than a line is broken. Empty
@@ -229,14 +303,27 @@ impl B<'_> {
     }
 }
 
+/// A button with a centred label; the hit is registered by the caller.
+fn button(b: &mut B, r: Rect, label: &str, kind: BoxKind, colour: Colour) {
+    b.boxed(false, r, kind);
+    let bh = b.m.line_height(FontKind::Button);
+    b.text_item(false, r.x + r.w / 2.0, r.y + (r.h - bh) / 2.0, label, FontKind::Button, colour, true);
+}
+
+fn button_w(m: &mut dyn Measure, label: &str) -> f64 {
+    (m.width(FontKind::Button, label) + 36.0).max(72.0)
+}
+
 pub fn build(m: &mut dyn Measure, v: &View) -> Scene {
     let (w, h) = (v.w, v.h);
+    let c = v.compose;
     let lh = m.line_height(FontKind::Body) * 1.3;
     let window = Rect::new(0.0, 0.0, w, h);
     let mut hits = Vec::new();
 
-    // the input zone at the bottom
-    let btn_label = if v.chat.busy() { "Stop" } else { "Send" };
+    // ---- the input zone at the bottom, sized from its parts ----
+    let stoppable = v.chat.busy() || v.chat.speaking.is_some();
+    let btn_label = if stoppable { "Stop" } else { "Send" };
     let btn_w = (m.width(FontKind::Button, "Send").max(m.width(FontKind::Button, "Stop")) + 36.0).max(88.0);
     let field_w = (w - 2.0 * PAD - btn_w - GAP).max(40.0);
     let in_lines = {
@@ -245,22 +332,45 @@ pub fn build(m: &mut dyn Measure, v: &View) -> Scene {
     };
     let n_in = in_lines.len().max(1) as f64;
     let field_h = (n_in * lh + 2.0 * CARD_PAD - 4.0).max(TAP);
-    let zone_h = field_h + 2.0 * 10.0;
+    let small = m.line_height(FontKind::Small);
+    let notice_lines = c.notice.as_ref().map(|n| wrap(m, FontKind::Small, n, w - 2.0 * PAD)).unwrap_or_default();
+    let notice_h = if notice_lines.is_empty() { 0.0 } else { notice_lines.len() as f64 * (small + 2.0) + 6.0 };
+    let thumbs_h = if c.images.is_empty() { 0.0 } else { THUMB_ROW + 8.0 };
+    // the writing area: the pad, then a row with the reading and its buttons, then the candidates
+    let pad_h = c.pen.as_ref().map(|_| (h * 0.22).clamp(90.0, 150.0)).unwrap_or(0.0);
+    let cand_n = c.pen.as_ref().map(|p| p.candidates.len().min(crate::pen::MAX_CANDIDATES)).unwrap_or(0);
+    let pen_block = match &c.pen {
+        None => 0.0,
+        Some(_) => pad_h + 8.0 + TAP + 8.0 + if cand_n > 1 { TAP + 8.0 } else { 0.0 },
+    };
+    let zone_h = 10.0 + notice_h + thumbs_h + pen_block + field_h + 8.0 + TAP + 10.0;
     let zone_y = (h - zone_h).max(BAR_H);
     let viewport = Rect::new(0.0, BAR_H, w, (zone_y - BAR_H).max(0.0));
 
     let mut b = B { m, items: Vec::new(), viewport, shift: viewport.y - v.scroll };
     b.push(false, Shape::Fill(window), window);
 
-    // the conversation
+    // ---- the conversation ----
     let cw = w - 2.0 * PAD;
     let mut y = 12.0;
     let last = v.chat.turns.len().saturating_sub(1);
     for (i, t) in v.chat.turns.iter().enumerate() {
-        let q = wrap(b.m, FontKind::Body, &t.question, cw - 2.0 * CARD_PAD);
-        let qh = q.len() as f64 * lh + 2.0 * CARD_PAD - 4.0;
+        let thumbs_w: f64 = t.images.iter().map(|th| th.w as f64 + 8.0).sum();
+        let thumb_h = t.images.iter().map(|th| th.h as f64).fold(0.0, f64::max);
+        let transcribing = i == last && v.chat.transcribing();
+        let q = if t.question.is_empty() && transcribing {
+            vec!["Transcribing…".to_string()]
+        } else {
+            wrap(b.m, FontKind::Body, &t.question, cw - 2.0 * CARD_PAD - thumbs_w)
+        };
+        let qh = (q.len() as f64 * lh + 2.0 * CARD_PAD - 4.0).max(if t.images.is_empty() {
+            0.0
+        } else {
+            thumb_h + 2.0 * CARD_PAD
+        });
         let sy = b.shift;
         b.boxed(true, Rect::new(PAD, y + sy, cw, qh), BoxKind::Card);
+        let q_colour = if t.question.is_empty() && transcribing { Colour::Sub } else { Colour::Ink };
         for (k, l) in q.iter().enumerate() {
             b.text_item(
                 true,
@@ -268,18 +378,31 @@ pub fn build(m: &mut dyn Measure, v: &View) -> Scene {
                 y + sy + CARD_PAD - 2.0 + k as f64 * lh,
                 l,
                 FontKind::Body,
-                Colour::Ink,
+                q_colour,
                 false,
             );
+        }
+        // the images beside the question, at the right edge of its card
+        let mut tx = PAD + cw - CARD_PAD - thumbs_w + 8.0;
+        for th in &t.images {
+            let r = Rect::new(tx, y + sy + CARD_PAD, th.w as f64, th.h as f64);
+            b.push(true, Shape::Thumb(r, th.clone()), Rect::new(r.x - 2.0, r.y - 2.0, r.w + 4.0, r.h + 4.0));
+            tx += th.w as f64 + 8.0;
         }
         y += qh + GAP;
 
         let shown = &t.answer[..t.shown.min(t.answer.len())];
         let running = i == last && v.chat.busy();
         if shown.trim().is_empty() && running {
-            let s = if v.chat.phase == Some(Phase::Loading) { "Loading the model…" } else { "Thinking…" };
-            b.text_item(true, PAD, y + sy, s, FontKind::Body, Colour::Sub, false);
-            y += lh;
+            let s = match v.chat.phase {
+                Some(Phase::Loading) => "Loading the model…",
+                Some(Phase::Transcribing) => "Transcribing…",
+                _ => "Thinking…",
+            };
+            if !(transcribing && t.question.is_empty()) {
+                b.text_item(true, PAD, y + sy, s, FontKind::Body, Colour::Sub, false);
+                y += lh;
+            }
         } else {
             for l in wrap(b.m, FontKind::Body, shown, cw) {
                 if l.is_empty() {
@@ -322,6 +445,20 @@ pub fn build(m: &mut dyn Measure, v: &View) -> Scene {
             }
             y += eh;
         }
+        // reading aloud: one button under a finished answer, Stop while it is read
+        if v.chat.readable(i).is_some() {
+            let reading = v.chat.speaking == Some(i);
+            let label = if reading { "Stop reading" } else { "Read aloud" };
+            let r = Rect::new(PAD, y + sy + 4.0, button_w(b.m, label), TAP);
+            b.boxed(true, r, if reading { BoxKind::Primary } else { BoxKind::Button });
+            let bh = b.m.line_height(FontKind::Button);
+            let col = if reading { Colour::OnPrimary } else { Colour::Ink };
+            b.text_item(true, r.x + r.w / 2.0, r.y + (TAP - bh) / 2.0, label, FontKind::Button, col, true);
+            if let Some(vis) = r.intersection(&viewport) {
+                hits.push((vis, if reading { Action::StopReading } else { Action::ReadAloud(i) }));
+            }
+            y += TAP + 8.0;
+        }
         y += 2.0 * GAP;
     }
     let content_h = y;
@@ -334,67 +471,210 @@ pub fn build(m: &mut dyn Measure, v: &View) -> Scene {
             false,
             w / 2.0,
             cy + th + 6.0,
-            "It runs on this device. Nothing leaves it.",
+            "Type, write with the pen, speak, or show an image. It all stays on this device.",
             FontKind::Small,
             Colour::Sub,
             true,
         );
     }
 
-    // the bar on top
+    // ---- the bar on top ----
     let th = b.m.line_height(FontKind::Title);
     b.text_item(false, PAD, (BAR_H - th) / 2.0, "Assistant", FontKind::Title, Colour::Ink, false);
-    let new_w = (b.m.width(FontKind::Button, "New") + 36.0).max(72.0);
+    let new_w = button_w(b.m, "New");
     let new_r = Rect::new(w - PAD - new_w, (BAR_H - TAP) / 2.0, new_w, TAP);
-    b.boxed(false, new_r, BoxKind::Button);
-    let bh = b.m.line_height(FontKind::Button);
-    b.text_item(false, new_r.x + new_w / 2.0, new_r.y + (TAP - bh) / 2.0, "New", FontKind::Button, Colour::Ink, true);
+    button(&mut b, new_r, "New", BoxKind::Button, Colour::Ink);
     hits.push((new_r, Action::New));
+    let aloud_label = if c.aloud { "Aloud: on" } else { "Aloud: off" };
+    let aloud_w = button_w(b.m, "Aloud: off").max(button_w(b.m, "Aloud: on"));
+    let aloud_r = Rect::new(new_r.x - GAP - aloud_w, new_r.y, aloud_w, TAP);
+    button(
+        &mut b,
+        aloud_r,
+        aloud_label,
+        if c.aloud { BoxKind::Primary } else { BoxKind::Button },
+        if c.aloud { Colour::OnPrimary } else { Colour::Ink },
+    );
+    hits.push((aloud_r, Action::Aloud));
     b.push(false, Shape::Bar(Rect::new(0.0, BAR_H - 1.0, w, 1.0), Colour::Sub), Rect::new(0.0, BAR_H - 1.0, w, 1.0));
 
-    // the input zone
+    // ---- the input zone ----
     b.push(false, Shape::Bar(Rect::new(0.0, zone_y, w, 1.0), Colour::Sub), Rect::new(0.0, zone_y, w, 1.0));
-    let field = Rect::new(PAD, zone_y + 10.0, field_w, field_h);
+    let mut zy = zone_y + 10.0;
+    if !notice_lines.is_empty() {
+        for (k, l) in notice_lines.iter().enumerate() {
+            b.text_item(false, PAD, zy + k as f64 * (small + 2.0), l, FontKind::Small, Colour::Ink, false);
+        }
+        zy += notice_h;
+    }
+    if !c.images.is_empty() {
+        let mut x = PAD;
+        for (i, th) in c.images.iter().enumerate() {
+            let r = Rect::new(x, zy, th.w as f64, th.h as f64);
+            b.push(false, Shape::Thumb(r, th.clone()), Rect::new(r.x - 2.0, r.y - 2.0, r.w + 4.0, r.h + 4.0));
+            // a tap on the picture takes it off the question again
+            let x_r = Rect::new(r.right() - 22.0, r.y, 22.0, 22.0);
+            b.push(
+                false,
+                Shape::Text {
+                    x: x_r.x + 11.0,
+                    y: x_r.y,
+                    text: "×".into(),
+                    font: FontKind::Button,
+                    colour: Colour::Ink,
+                    centre: true,
+                },
+                Rect::new(x_r.x - 2.0, x_r.y - 2.0, 26.0, 28.0),
+            );
+            hits.push((Rect::new(r.x, r.y, r.w.max(TAP), r.h.max(TAP)), Action::RemoveImage(i)));
+            x += th.w as f64 + 12.0;
+        }
+        zy += thumbs_h;
+    }
+    let mut pad_rect = None;
+    if let Some(p) = &c.pen {
+        let pad = Rect::new(PAD, zy, w - 2.0 * PAD, pad_h);
+        pad_rect = Some(pad);
+        b.boxed(false, pad, BoxKind::Field);
+        // the ruled line the writing sits on
+        let base = Rect::new(pad.x + CARD_PAD, pad.y + pad.h * 0.7, pad.w - 2.0 * CARD_PAD, 1.0);
+        b.push(false, Shape::Bar(base, Colour::Sub), Rect::new(base.x, base.y - 1.0, base.w, 3.0));
+        for ink in &p.ink {
+            let bounds = ink
+                .pts
+                .iter()
+                .fold(None, |a: Option<(f32, f32, f32, f32)>, &(x, y)| {
+                    Some(match a {
+                        None => (x, y, x, y),
+                        Some((x0, y0, x1, y1)) => (x0.min(x), y0.min(y), x1.max(x), y1.max(y)),
+                    })
+                })
+                .map(|(x0, y0, x1, y1)| {
+                    Rect::new(x0 as f64 - 3.0, y0 as f64 - 3.0, (x1 - x0) as f64 + 6.0, (y1 - y0) as f64 + 6.0)
+                })
+                .unwrap_or_default();
+            b.push(false, Shape::Ink(ink.clone()), bounds);
+        }
+        if p.ink.is_empty() {
+            let msg = if p.available { "Write here with the pen" } else { "Handwriting is not available" };
+            b.text_item(false, pad.x + pad.w / 2.0, pad.y + pad.h * 0.35, msg, FontKind::Body, Colour::Sub, true);
+        }
+        zy += pad_h + 8.0;
+        // the reading, to check, and what to do with it
+        let use_w = button_w(b.m, "Use");
+        let clear_w = button_w(b.m, "Clear");
+        let use_r = Rect::new(w - PAD - use_w, zy, use_w, TAP);
+        let clear_r = Rect::new(use_r.x - GAP - clear_w, zy, clear_w, TAP);
+        let ready = !p.text.trim().is_empty();
+        button(
+            &mut b,
+            use_r,
+            "Use",
+            if ready { BoxKind::Primary } else { BoxKind::Button },
+            if ready { Colour::OnPrimary } else { Colour::Sub },
+        );
+        button(&mut b, clear_r, "Clear", BoxKind::Button, if p.ink.is_empty() { Colour::Sub } else { Colour::Ink });
+        hits.push((use_r, Action::PenUse));
+        hits.push((clear_r, Action::PenClear));
+        let tw = clear_r.x - GAP - PAD;
+        let lines = wrap(b.m, FontKind::Body, &p.text, tw);
+        let shown = lines.last().cloned().unwrap_or_default();
+        if !shown.is_empty() {
+            b.text_item(false, PAD, zy + (TAP - lh) / 2.0 + 2.0, &shown, FontKind::Body, Colour::Ink, false);
+        }
+        zy += TAP + 8.0;
+        if cand_n > 1 {
+            // the candidates after the best one, to pick instead
+            let mut x = PAD;
+            for (i, t) in p.candidates.iter().enumerate().take(cand_n) {
+                let cwid = (b.m.width(FontKind::Button, t) + 28.0).clamp(TAP, w - 2.0 * PAD);
+                if x + cwid > w - PAD && i > 0 {
+                    break;
+                }
+                let r = Rect::new(x, zy, cwid, TAP);
+                button(
+                    &mut b,
+                    r,
+                    t,
+                    if i == 0 { BoxKind::Primary } else { BoxKind::Button },
+                    if i == 0 { Colour::OnPrimary } else { Colour::Ink },
+                );
+                hits.push((r, Action::Candidate(i)));
+                x += cwid + GAP;
+            }
+            zy += TAP + 8.0;
+        }
+    }
+    let field = Rect::new(PAD, zy, field_w, field_h);
     b.boxed(false, field, BoxKind::Field);
     hits.push((field, Action::Field));
-    if v.input.is_empty() {
+    if c.listening {
         b.text_item(
             false,
             field.x + CARD_PAD,
             field.y + (field_h - lh) / 2.0 + 2.0,
-            "Ask something…",
+            "Listening… release to send",
             FontKind::Body,
-            Colour::Sub,
+            Colour::Ink,
             false,
         );
-    }
-    let ty0 = field.y + (field_h - n_in * lh) / 2.0 + 2.0;
-    for (k, l) in in_lines.iter().enumerate() {
-        if !l.is_empty() {
-            b.text_item(false, field.x + CARD_PAD, ty0 + k as f64 * lh, l, FontKind::Body, Colour::Ink, false);
+    } else {
+        if v.input.is_empty() {
+            b.text_item(
+                false,
+                field.x + CARD_PAD,
+                field.y + (field_h - lh) / 2.0 + 2.0,
+                "Ask something…",
+                FontKind::Body,
+                Colour::Sub,
+                false,
+            );
+        }
+        let ty0 = field.y + (field_h - n_in * lh) / 2.0 + 2.0;
+        for (k, l) in in_lines.iter().enumerate() {
+            if !l.is_empty() {
+                b.text_item(false, field.x + CARD_PAD, ty0 + k as f64 * lh, l, FontKind::Body, Colour::Ink, false);
+            }
+        }
+        if v.focused {
+            let lw = in_lines.last().map(|l| b.m.width(FontKind::Body, l)).unwrap_or(0.0);
+            let r = Rect::new(field.x + CARD_PAD + lw + 1.0, ty0 + (n_in - 1.0) * lh, 2.0, lh - 4.0);
+            b.push(false, Shape::Bar(r, Colour::Ink), Rect::new(r.x - 1.0, r.y - 1.0, r.w + 2.0, r.h + 2.0));
         }
     }
-    if v.focused {
-        let lw = in_lines.last().map(|l| b.m.width(FontKind::Body, l)).unwrap_or(0.0);
-        let r = Rect::new(field.x + CARD_PAD + lw + 1.0, ty0 + (n_in - 1.0) * lh, 2.0, lh - 4.0);
-        b.push(false, Shape::Bar(r, Colour::Ink), Rect::new(r.x - 1.0, r.y - 1.0, r.w + 2.0, r.h + 2.0));
-    }
     let btn = Rect::new(w - PAD - btn_w, field.bottom() - TAP, btn_w, TAP);
-    let ready = v.chat.busy() || !v.input.trim().is_empty();
-    b.boxed(false, btn, if ready { BoxKind::Primary } else { BoxKind::Button });
-    let bh = b.m.line_height(FontKind::Button);
-    b.text_item(
-        false,
-        btn.x + btn_w / 2.0,
-        btn.y + (TAP - bh) / 2.0,
+    let pen_text = c.pen.as_ref().is_some_and(|p| !p.text.trim().is_empty());
+    let ready = stoppable || !v.input.trim().is_empty() || pen_text || !c.images.is_empty();
+    button(
+        &mut b,
+        btn,
         btn_label,
-        FontKind::Button,
+        if ready { BoxKind::Primary } else { BoxKind::Button },
         if ready { Colour::OnPrimary } else { Colour::Sub },
-        true,
     );
     hits.push((btn, Action::SendStop));
+    zy += field_h + 8.0;
+    // the tools: pen, microphone (held), image, screenshot
+    let tw = (w - 2.0 * PAD - 3.0 * GAP) / 4.0;
+    let tools: [(Action, &str, bool); 4] = [
+        (Action::Pen, "Pen", c.pen.is_some()),
+        (Action::Mic, if c.listening { "Listening…" } else { "Hold to talk" }, c.listening),
+        (Action::Image, "Image", false),
+        (Action::Screenshot, "Screenshot", false),
+    ];
+    for (k, (a, label, on)) in tools.iter().enumerate() {
+        let r = Rect::new(PAD + k as f64 * (tw + GAP), zy, tw, TAP);
+        button(
+            &mut b,
+            r,
+            label,
+            if *on { BoxKind::Primary } else { BoxKind::Button },
+            if *on { Colour::OnPrimary } else { Colour::Ink },
+        );
+        hits.push((r, *a));
+    }
 
-    Scene { items: b.items, hits, viewport, content_h, window }
+    Scene { items: b.items, hits, viewport, content_h, window, pad: pad_rect }
 }
 
 /// The least and the most the conversation scrolls: it may scroll until its end is in the
@@ -494,7 +774,7 @@ mod tests {
     }
 
     fn view<'a>(chat: &'a Chat, input: &'a str) -> View<'a> {
-        View { chat, input, focused: false, scroll: 0.0, w: 400.0, h: 600.0 }
+        View { chat, input, focused: false, scroll: 0.0, w: 400.0, h: 600.0, compose: &NO_COMPOSE }
     }
 
     #[test]
@@ -633,6 +913,176 @@ mod tests {
             .items
             .iter()
             .any(|i| matches!(&i.shape, Shape::Text { text, .. } if text.contains("No assistant model"))));
+    }
+
+    fn thumb(w: u32, h: u32) -> Thumb {
+        Thumb { id: w as u64 * 1000 + h as u64, w, h, grey: Arc::new(vec![128; (w * h) as usize]) }
+    }
+
+    fn texts(s: &Scene) -> Vec<String> {
+        s.items
+            .iter()
+            .filter_map(|i| match &i.shape {
+                Shape::Text { text, .. } => Some(text.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn an_image_is_shown_small_beside_its_question() {
+        let mut m = fixed();
+        let mut chat = Chat::default();
+        chat.ask_with("What is in this picture of a harbour?", vec![thumb(96, 64)]);
+        let s = build(&mut m, &view(&chat, ""));
+        let th = s.items.iter().find_map(|i| match &i.shape {
+            Shape::Thumb(r, _) => Some(*r),
+            _ => None,
+        });
+        let th = th.expect("the picture is in the scene");
+        let card = s
+            .items
+            .iter()
+            .find_map(|i| match &i.shape {
+                Shape::Box(r, BoxKind::Card) => Some(*r),
+                _ => None,
+            })
+            .unwrap();
+        assert!(card.contains(th.x, th.y) && card.contains(th.right() - 1.0, th.bottom() - 1.0), "{th:?} in {card:?}");
+        // the words wrap beside it, not under it
+        for i in &s.items {
+            if let Shape::Text { x, text, .. } = &i.shape {
+                if text.contains("harbour") || text.contains("picture") {
+                    assert!(i.bounds.right() <= th.x + 1.0, "{text}: {:?} vs {th:?}", i.bounds);
+                    assert!(*x < th.x);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn pending_images_show_above_the_input_and_can_be_taken_off() {
+        let mut m = fixed();
+        let chat = Chat::default();
+        let c = Compose { images: vec![thumb(60, 40), thumb(40, 40)], ..Compose::default() };
+        let s = build(&mut m, &View { compose: &c, ..view(&chat, "") });
+        assert_eq!(s.items.iter().filter(|i| matches!(i.shape, Shape::Thumb(..))).count(), 2);
+        assert!(s.hits.iter().any(|(_, a)| *a == Action::RemoveImage(1)));
+        // an image alone is enough to send
+        let send = s.items.iter().find(|i| matches!(&i.shape, Shape::Box(_, BoxKind::Primary)));
+        assert!(send.is_some(), "Send is ready with an image and no words");
+    }
+
+    #[test]
+    fn every_input_has_a_big_enough_button() {
+        let mut m = fixed();
+        let chat = Chat::default();
+        let s = build(&mut m, &view(&chat, ""));
+        for a in
+            [Action::Pen, Action::Mic, Action::Image, Action::Screenshot, Action::SendStop, Action::New, Action::Aloud]
+        {
+            let (r, _) = s.hits.iter().find(|(_, x)| *x == a).unwrap_or_else(|| panic!("{a:?} has no button"));
+            assert!(r.h >= TAP - 0.5 && r.w >= TAP, "{a:?}: {r:?}");
+        }
+    }
+
+    #[test]
+    fn the_microphone_shows_listening_while_held() {
+        let mut m = fixed();
+        let chat = Chat::default();
+        let idle = build(&mut m, &view(&chat, ""));
+        let c = Compose { listening: true, ..Compose::default() };
+        let held = build(&mut m, &View { compose: &c, ..view(&chat, "") });
+        assert!(texts(&idle).contains(&"Hold to talk".to_string()));
+        assert!(texts(&held).contains(&"Listening… release to send".to_string()));
+        assert!(texts(&held).contains(&"Listening…".to_string()));
+        // only the field and the button change
+        for r in damage(&idle, &held) {
+            assert!(r.y >= idle.viewport.bottom(), "{r:?}");
+        }
+    }
+
+    #[test]
+    fn the_pen_area_shows_the_reading_and_its_candidates() {
+        let mut m = fixed();
+        let chat = Chat::default();
+        let none = build(&mut m, &view(&chat, ""));
+        assert!(none.pad.is_none());
+        let y0 = {
+            let c0 = Compose { pen: Some(PenView::default()), ..Compose::default() };
+            build(&mut m, &View { compose: &c0, ..view(&chat, "") }).pad.unwrap().y as f32 + 30.0
+        };
+        let pen = PenView {
+            ink: vec![Ink { id: 0, n: 2, pts: Arc::new(vec![(30.0, y0), (90.0, y0 + 20.0)]) }],
+            text: "hello".into(),
+            candidates: vec!["hello".into(), "hells".into(), "hella".into()],
+            available: true,
+        };
+        let c = Compose { pen: Some(pen), ..Compose::default() };
+        let s = build(&mut m, &View { compose: &c, ..view(&chat, "") });
+        let pad = s.pad.expect("the writing area");
+        assert!(pad.w > 300.0 && pad.h >= 90.0);
+        assert!(s.viewport.bottom() <= pad.y, "the conversation ends above the writing area");
+        assert!(s.items.iter().any(|i| matches!(i.shape, Shape::Ink(_))));
+        let t = texts(&s);
+        assert!(t.iter().filter(|x| *x == "hello").count() >= 2, "the reading and the best candidate");
+        for a in [Action::PenUse, Action::PenClear, Action::Candidate(0), Action::Candidate(1), Action::Candidate(2)] {
+            let (r, _) = s.hits.iter().find(|(_, x)| *x == a).unwrap_or_else(|| panic!("{a:?}"));
+            assert!(r.h >= TAP - 0.5);
+        }
+        // a new stroke changes only the writing area
+        let mut c2 = c.clone();
+        c2.pen.as_mut().unwrap().ink.push(Ink { id: 1, n: 2, pts: Arc::new(vec![(100.0, y0), (150.0, y0 + 30.0)]) });
+        let s2 = build(&mut m, &View { compose: &c2, ..view(&chat, "") });
+        let d = damage(&s, &s2);
+        assert_eq!(d.len(), 1);
+        assert!(pad.intersects(&d[0]) && d[0].h < pad.h + 20.0, "{d:?}");
+    }
+
+    #[test]
+    fn an_answer_can_be_read_aloud_and_the_reading_stopped() {
+        let mut m = fixed();
+        let mut chat = Chat::default();
+        chat.ask("Hi");
+        let running = build(&mut m, &view(&chat, ""));
+        assert!(!running.hits.iter().any(|(_, a)| matches!(a, Action::ReadAloud(_))), "not while it is written");
+        chat.push_text("Hello there friend. ");
+        chat.finish("finished");
+        let s = build(&mut m, &view(&chat, ""));
+        let (r, _) = s.hits.iter().find(|(_, a)| *a == Action::ReadAloud(0)).expect("Read aloud");
+        assert!(r.h >= TAP - 0.5 && s.viewport.contains(r.x, r.y));
+        chat.set_speaking(Some(0));
+        let s2 = build(&mut m, &view(&chat, ""));
+        assert!(s2.hits.iter().any(|(_, a)| *a == Action::StopReading));
+        assert!(texts(&s2).contains(&"Stop reading".to_string()));
+        // the main button stops too
+        assert!(texts(&s2).contains(&"Stop".to_string()) && !texts(&s2).contains(&"Send".to_string()));
+        // an empty answer or an error has nothing to read
+        let mut c = Chat::default();
+        c.ask("x");
+        c.finish("finished");
+        assert!(!build(&mut m, &view(&c, "")).hits.iter().any(|(_, a)| matches!(a, Action::ReadAloud(_))));
+    }
+
+    #[test]
+    fn a_spoken_question_shows_that_it_is_transcribed() {
+        let mut m = fixed();
+        let mut chat = Chat::default();
+        chat.ask_spoken("", vec![]);
+        let s = build(&mut m, &view(&chat, ""));
+        assert!(texts(&s).contains(&"Transcribing…".to_string()));
+        chat.transcribed("what time is sunset");
+        let t = texts(&build(&mut m, &view(&chat, "")));
+        assert!(t.iter().any(|x| x.contains("sunset")) && t.contains(&"Thinking…".to_string()));
+    }
+
+    #[test]
+    fn a_notice_is_shown_in_plain_words_above_the_input() {
+        let mut m = fixed();
+        let chat = Chat::default();
+        let c = Compose { notice: Some("No microphone was found.".into()), ..Compose::default() };
+        let s = build(&mut m, &View { compose: &c, ..view(&chat, "") });
+        assert!(texts(&s).iter().any(|t| t.contains("No microphone")));
     }
 
     #[test]
