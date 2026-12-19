@@ -30,8 +30,20 @@ Accepted specifications: `specs/001-assistant-service` (the service and its inte
 
 The front half of the service is implemented (`crates/service`: the socket, who is calling,
 permissions, usage list, scheduling and memory) with a stub engine for tests, and the client
-library and a command line client (`crates/client`). The engine that holds the model, and the
-assistant app, are not written yet.
+library and a command line client (`crates/client`). The engine that holds the model is not
+written yet.
+
+The assistant app (`crates/app`, `glassine-assistant-app`, desktop entry
+`data/org.glassine.Assistant.desktop`) is a first version: a Wayland window drawn with the
+GlassineOS UI library (`GlassineOS/ui`, the Rust binding) in the person's voice, typed questions
+(touch, the on-screen keyboard through `zwp_text_input_v3`, or a keyboard), answers that grow by
+whole words with only the changed lines redrawn, Stop, "New", the loading state, and a plain
+message for every error of the service. Not there yet: pen and spoken questions, images, reading
+aloud, kept conversations, copy and share (spec 002 FR-002, 003, 005, 007, 011). It needs
+`libglassine-ui`, cairo, pango, wayland and libxkbcommon at run time. `make docker-check` builds
+the library into the image; the PNGs of the main view's states are written to
+`target/tmp/png` by `cargo test -p glassine-assistant-app` (`GLASSINE_ASSISTANT_PNG_DIR`
+chooses the folder).
 
 - `docs/service.md`: the interface for app developers (permissions, methods, events, errors,
   the Flatpak permission, starting, memory); schema `docs/service.schema.json`, examples

@@ -1,0 +1,14 @@
+# The entry's name is the app's id (decision 0019): the system's launch helper starts the app in a
+# group of that name, which is how the assistant service knows the caller (data/system-apps).
+[Desktop Entry]
+Type=Application
+Name=Assistant
+GenericName=Assistant
+Comment=Ask the assistant that runs on this device
+Exec=glassine-assistant-app
+Icon=dialog-question
+Terminal=false
+Categories=Utility;
+Keywords=assistant;ask;chat;question;model;
+StartupWMClass=glassine-assistant
+SingleMainWindow=true
