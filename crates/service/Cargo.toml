@@ -1,0 +1,23 @@
+[package]
+name = "glassine-assistant-service"
+version = "0.1.0"
+description = "The GlassineOS assistant service: the front that owns the socket, identity, permissions and scheduling"
+license = "GPL-2.0-or-later"
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+
+[features]
+default = ["dbus"]
+# own org.glassine.Assistant1 on the session bus as a start/liveness handle (docs/service.md)
+dbus = ["dep:zbus"]
+
+[dependencies]
+serde_json = "1"
+libc = "0.2"
+base64 = "0.22"
+zbus = { version = "5", optional = true, features = ["blocking-api"] }
+
+[dev-dependencies]
+jsonschema = { version = "0.33", default-features = false }
+glassine-assistant-client = { path = "../client" }
