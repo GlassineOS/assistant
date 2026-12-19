@@ -61,8 +61,8 @@ apps), and keeps the question so the person can send it again with one tap.
 ## Requirements
 
 - **FR-001**: The app uses only the public assistant service interface (spec 001) for anything
-  the model does. It runs as a sandboxed app with only the documented permission, so it proves
-  that permission is enough.
+  the model does. It is a native app of the system, started like the other system apps; it uses
+  nothing of the service that a sandboxed app with only the documented permission could not.
 - **FR-002**: Input: typing (with the system keyboard), writing with the pen (the system's
   handwriting for apps), and speaking (push to talk, with the words shown while speaking). The
   three can be mixed in one question.
@@ -111,6 +111,8 @@ Device-neutral. No device risk. User data: the conversations the app keeps, dele
 
 Host level:
 
+- a sandboxed test app with only the documented permission performs every request the app makes
+  (typed, written and spoken questions, images, conversations, reading aloud, stopping);
 - a typed, a handwritten (stand-in pen) and a spoken (recorded audio) question each get an
   answer through the public interface only;
 - with history off, or in a private conversation, nothing is written to the person's data;
