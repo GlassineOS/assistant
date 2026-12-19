@@ -1,0 +1,64 @@
+{
+  "title": "stop: the app ends a request at any time",
+  "lines": [
+    {
+      "from": "app",
+      "line": {
+        "id": 1,
+        "method": "request.start",
+        "params": {
+          "capability": "answer",
+          "input": {
+            "text": "Tell me a very long story."
+          }
+        }
+      }
+    },
+    {
+      "from": "service",
+      "line": {
+        "id": 1,
+        "result": {
+          "request": "r11",
+          "priority": "foreground"
+        }
+      }
+    },
+    {
+      "from": "service",
+      "line": {
+        "event": "piece",
+        "request": "r11",
+        "index": 0,
+        "kind": "text",
+        "text": "Once upon a time, "
+      }
+    },
+    {
+      "from": "app",
+      "line": {
+        "id": 2,
+        "method": "request.stop",
+        "params": {
+          "request": "r11"
+        }
+      }
+    },
+    {
+      "from": "service",
+      "line": {
+        "id": 2,
+        "result": {}
+      }
+    },
+    {
+      "from": "service",
+      "line": {
+        "event": "end",
+        "request": "r11",
+        "reason": "stopped",
+        "compute_ms": 230
+      }
+    }
+  ]
+}

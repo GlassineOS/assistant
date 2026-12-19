@@ -1,0 +1,113 @@
+{
+  "title": "speak: text to speech, one audio piece per sentence",
+  "lines": [
+    {
+      "from": "app",
+      "line": {
+        "id": 1,
+        "method": "request.start",
+        "params": {
+          "capability": "speak",
+          "input": {
+            "text": "Guten Tag. Wie geht es dir?"
+          },
+          "options": {
+            "voice": "voice-1"
+          }
+        }
+      }
+    },
+    {
+      "from": "service",
+      "line": {
+        "id": 1,
+        "result": {
+          "request": "r7",
+          "priority": "foreground"
+        }
+      }
+    },
+    {
+      "from": "service",
+      "line": {
+        "event": "piece",
+        "request": "r7",
+        "index": 0,
+        "kind": "audio",
+        "format": "pcm_s16le",
+        "rate": 22050,
+        "channels": 1,
+        "data": "AAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAE=",
+        "text": "Guten Tag."
+      }
+    },
+    {
+      "from": "service",
+      "line": {
+        "event": "piece",
+        "request": "r7",
+        "index": 1,
+        "kind": "audio",
+        "format": "pcm_s16le",
+        "rate": 22050,
+        "channels": 1,
+        "data": "AAIAAgACAAIAAgACAAIAAgACAAIAAgACAAIAAgACAAI=",
+        "text": "Wie geht es dir?"
+      }
+    },
+    {
+      "from": "service",
+      "line": {
+        "event": "end",
+        "request": "r7",
+        "reason": "finished",
+        "compute_ms": 900
+      }
+    },
+    {
+      "from": "app",
+      "line": {
+        "id": 2,
+        "method": "request.start",
+        "params": {
+          "capability": "speak",
+          "input": {
+            "text": "Played by the service."
+          },
+          "options": {
+            "output": "play"
+          }
+        }
+      }
+    },
+    {
+      "from": "service",
+      "line": {
+        "id": 2,
+        "result": {
+          "request": "r8",
+          "priority": "foreground"
+        }
+      }
+    },
+    {
+      "from": "service",
+      "line": {
+        "event": "piece",
+        "request": "r8",
+        "index": 0,
+        "kind": "played",
+        "text": "Played by the service."
+      }
+    },
+    {
+      "from": "service",
+      "line": {
+        "event": "end",
+        "request": "r8",
+        "reason": "finished",
+        "compute_ms": 300
+      }
+    }
+  ]
+}

@@ -1,0 +1,98 @@
+{
+  "title": "transcribe: audio streamed while the person speaks (dictation)",
+  "lines": [
+    {
+      "from": "app",
+      "line": {
+        "id": 1,
+        "method": "request.start",
+        "params": {
+          "capability": "transcribe",
+          "input": {
+            "audio": {
+              "format": "pcm_s16le",
+              "rate": 16000,
+              "stream": true
+            }
+          }
+        }
+      }
+    },
+    {
+      "from": "service",
+      "line": {
+        "id": 1,
+        "result": {
+          "request": "r6",
+          "priority": "foreground"
+        }
+      }
+    },
+    {
+      "from": "app",
+      "line": {
+        "id": 2,
+        "method": "request.input",
+        "params": {
+          "request": "r6",
+          "audio": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=="
+        }
+      }
+    },
+    {
+      "from": "service",
+      "line": {
+        "id": 2,
+        "result": {}
+      }
+    },
+    {
+      "from": "service",
+      "line": {
+        "event": "piece",
+        "request": "r6",
+        "index": 0,
+        "kind": "partial",
+        "text": "Ich möchte"
+      }
+    },
+    {
+      "from": "app",
+      "line": {
+        "id": 3,
+        "method": "request.input",
+        "params": {
+          "request": "r6",
+          "audio": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==",
+          "last": true
+        }
+      }
+    },
+    {
+      "from": "service",
+      "line": {
+        "id": 3,
+        "result": {}
+      }
+    },
+    {
+      "from": "service",
+      "line": {
+        "event": "piece",
+        "request": "r6",
+        "index": 1,
+        "kind": "text",
+        "text": "Ich möchte einen Termin."
+      }
+    },
+    {
+      "from": "service",
+      "line": {
+        "event": "end",
+        "request": "r6",
+        "reason": "finished",
+        "compute_ms": 410
+      }
+    }
+  ]
+}

@@ -26,7 +26,18 @@ the background.
 ## Status
 
 Accepted specifications: `specs/001-assistant-service` (the service and its interface) and
-`specs/002-assistant-app`. Nothing is implemented yet.
+`specs/002-assistant-app`.
+
+The front half of the service is implemented (`crates/service`: the socket, who is calling,
+permissions, usage list, scheduling and memory) with a stub engine for tests, and the client
+library and a command line client (`crates/client`). The engine that holds the model, and the
+assistant app, are not written yet.
+
+- `docs/service.md`: the interface for app developers (permissions, methods, events, errors,
+  the Flatpak permission, starting, memory); schema `docs/service.schema.json`, examples
+  `docs/examples/`.
+- `docs/engine.md`: the line contract an engine implements (`docs/engine.schema.json`).
+- `make check` (fmt, clippy, tests; `make docker-check` without a Rust toolchain).
 
 ## How this is made
 

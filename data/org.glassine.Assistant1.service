@@ -1,0 +1,3 @@
+[D-BUS Service]
+Name=org.glassine.Assistant1
+Exec=/usr/bin/glassine-assistant-service

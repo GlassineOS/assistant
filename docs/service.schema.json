@@ -1,0 +1,312 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://glassine.org/schemas/assistant-service-1.json",
+  "title": "GlassineOS assistant service interface, version 1",
+  "description": "JSON lines over $XDG_RUNTIME_DIR/glassine-assistant/service (docs/service.md). A client sends request objects; the service answers each with a response of the same id and sends events for the requests a client started. $defs/request, $defs/response and $defs/event describe one line each; $defs/methods holds each method's params and result.",
+  "$defs": {
+    "request": {
+      "type": "object",
+      "required": ["method"],
+      "properties": {
+        "id": {"description": "any JSON value; the response carries it back"},
+        "method": {"enum": ["hello", "status", "permission.get", "permission.set", "permission.list", "usage.list", "usage.clear", "request.start", "request.input", "request.stop", "conversation.open", "conversation.turn", "conversation.close"]},
+        "params": {"type": "object"}
+      },
+      "allOf": [
+        {"if": {"properties": {"method": {"const": "permission.set"}}}, "then": {"properties": {"params": {"$ref": "#/$defs/methods/permission.set/params"}}, "required": ["params"]}},
+        {"if": {"properties": {"method": {"const": "usage.list"}}}, "then": {"properties": {"params": {"$ref": "#/$defs/methods/usage.list/params"}}}},
+        {"if": {"properties": {"method": {"const": "usage.clear"}}}, "then": {"properties": {"params": {"$ref": "#/$defs/methods/usage.clear/params"}}}},
+        {"if": {"properties": {"method": {"const": "request.start"}}}, "then": {"properties": {"params": {"$ref": "#/$defs/methods/request.start/params"}}, "required": ["params"]}},
+        {"if": {"properties": {"method": {"const": "request.input"}}}, "then": {"properties": {"params": {"$ref": "#/$defs/methods/request.input/params"}}, "required": ["params"]}},
+        {"if": {"properties": {"method": {"const": "request.stop"}}}, "then": {"properties": {"params": {"$ref": "#/$defs/methods/request.stop/params"}}, "required": ["params"]}},
+        {"if": {"properties": {"method": {"const": "conversation.open"}}}, "then": {"properties": {"params": {"$ref": "#/$defs/methods/conversation.open/params"}}}},
+        {"if": {"properties": {"method": {"const": "conversation.turn"}}}, "then": {"properties": {"params": {"$ref": "#/$defs/methods/conversation.turn/params"}}, "required": ["params"]}},
+        {"if": {"properties": {"method": {"const": "conversation.close"}}}, "then": {"properties": {"params": {"$ref": "#/$defs/methods/conversation.close/params"}}, "required": ["params"]}}
+      ]
+    },
+    "response": {
+      "type": "object",
+      "required": ["id"],
+      "oneOf": [
+        {"required": ["result"], "not": {"required": ["error"]}, "properties": {"result": {"type": "object"}}},
+        {"required": ["error"], "not": {"required": ["result"]}, "properties": {"error": {"$ref": "#/$defs/error"}}}
+      ],
+      "properties": {"id": {}}
+    },
+    "error": {
+      "type": "object",
+      "required": ["code", "message"],
+      "properties": {
+        "code": {
+          "enum": ["bad-request", "unknown-method", "unknown-caller", "permission-needed", "not-allowed", "not-yours", "not-enough-memory", "no-model", "unsupported", "too-large", "busy", "unavailable", "failed"],
+          "description": "permission-needed: the person hasn't been asked (use) or hasn't turned it on (background); not-allowed: the person said no, or the caller may not do this; not-yours: no request, conversation or sample of the caller with that id; not-enough-memory: the model can't be loaded now; no-model: no usable model is installed; unsupported: the installed model doesn't offer this; unknown-caller: the system can't tell which app this is"
+        },
+        "message": {"type": "string"},
+        "permission": {"enum": ["use", "background"], "description": "with permission-needed and not-allowed for a missing permission: which one"},
+        "state": {"enum": ["unasked", "refused"], "description": "with permission: whether the person was never asked (or has not turned it on) or refused"}
+      }
+    },
+    "event": {
+      "type": "object",
+      "required": ["event"],
+      "oneOf": [
+        {"$ref": "#/$defs/piece"},
+        {"$ref": "#/$defs/end"},
+        {"$ref": "#/$defs/requestError"},
+        {"$ref": "#/$defs/state"},
+        {"$ref": "#/$defs/conversationDropped"}
+      ]
+    },
+    "piece": {
+      "type": "object",
+      "required": ["event", "request", "index", "kind"],
+      "properties": {
+        "event": {"const": "piece"},
+        "request": {"type": "string"},
+        "index": {"type": "integer", "minimum": 0, "description": "0, 1, 2 ... in the order the pieces belong in the result"},
+        "kind": {"enum": ["text", "partial", "audio", "played"]}
+      },
+      "allOf": [
+        {"if": {"properties": {"kind": {"const": "text"}}}, "then": {"required": ["text"], "properties": {"text": {"type": "string"}}}},
+        {"if": {"properties": {"kind": {"const": "partial"}}}, "then": {"required": ["text"], "properties": {"text": {"type": "string"}}}},
+        {"if": {"properties": {"kind": {"const": "played"}}}, "then": {"required": ["text"], "properties": {"text": {"type": "string"}}}},
+        {"if": {"properties": {"kind": {"const": "audio"}}}, "then": {"required": ["format", "rate", "channels", "data"], "properties": {"format": {"enum": ["pcm_s16le"]}, "rate": {"type": "integer", "minimum": 1}, "channels": {"type": "integer", "minimum": 1}, "data": {"$ref": "#/$defs/base64"}, "text": {"type": "string", "description": "the sentence the audio says"}}}}
+      ]
+    },
+    "end": {
+      "type": "object",
+      "required": ["event", "request", "reason", "compute_ms"],
+      "properties": {
+        "event": {"const": "end"},
+        "request": {"type": "string"},
+        "reason": {"enum": ["finished", "length", "stopped", "refused"]},
+        "compute_ms": {"type": "integer", "minimum": 0}
+      }
+    },
+    "requestError": {
+      "type": "object",
+      "required": ["event", "request", "error"],
+      "properties": {"event": {"const": "error"}, "request": {"type": "string"}, "error": {"$ref": "#/$defs/error"}}
+    },
+    "state": {
+      "type": "object",
+      "required": ["event", "request", "state"],
+      "properties": {"event": {"const": "state"}, "request": {"type": "string"}, "state": {"enum": ["loading", "running"]}}
+    },
+    "conversationDropped": {
+      "type": "object",
+      "required": ["event", "conversation"],
+      "properties": {"event": {"const": "conversation.dropped"}, "conversation": {"type": "string"}}
+    },
+    "base64": {"type": "string", "pattern": "^([A-Za-z0-9+/]{4})*([A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$"},
+    "permissionState": {"enum": ["allowed", "refused", "unasked"]},
+    "permissions": {
+      "type": "object",
+      "required": ["use", "background"],
+      "properties": {"use": {"$ref": "#/$defs/permissionState"}, "background": {"$ref": "#/$defs/permissionState"}}
+    },
+    "capabilityName": {"enum": ["answer", "transform", "transcribe", "speak", "describe"]},
+    "capability": {
+      "type": "object",
+      "required": ["name", "inputs", "outputs"],
+      "properties": {
+        "name": {"$ref": "#/$defs/capabilityName"},
+        "inputs": {"type": "array", "items": {"enum": ["text", "image", "audio"]}},
+        "outputs": {"type": "array", "items": {"enum": ["text", "audio", "play"]}}
+      }
+    },
+    "language": {
+      "type": "object",
+      "required": ["code", "quality"],
+      "properties": {"code": {"type": "string"}, "quality": {"enum": ["good", "fair", "basic"], "description": "how well the language is served"}}
+    },
+    "voice": {
+      "type": "object",
+      "required": ["id", "language", "fast"],
+      "properties": {"id": {"type": "string"}, "language": {"type": "string"}, "fast": {"type": "boolean", "description": "prepared faster than it plays: suitable for reading longer text aloud"}}
+    },
+    "bounds": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "max_chars": {"type": "integer", "minimum": 1, "description": "the longest text result, in characters"},
+        "max_seconds": {"type": "number", "exclusiveMinimum": 0, "description": "the longest audio result"},
+        "languages": {"type": "array", "items": {"type": "string"}, "description": "the languages the app accepts"},
+        "style": {"type": "string", "maxLength": 4000, "description": "an instruction about tone and form"}
+      }
+    },
+    "startParams": {
+      "type": "object",
+      "required": ["capability"],
+      "properties": {
+        "capability": {"$ref": "#/$defs/capabilityName"},
+        "input": {"type": "object"},
+        "options": {"type": "object"},
+        "bounds": {"$ref": "#/$defs/bounds"},
+        "private": {"type": "boolean", "description": "nothing of the request is kept, not even a usage entry"},
+        "priority": {"enum": ["foreground", "background"], "description": "the app's claim; it can lower its priority, never raise it"},
+        "label": {"type": "string", "description": "a name for the app to show; it never decides access"}
+      },
+      "allOf": [
+        {"if": {"properties": {"capability": {"const": "answer"}}}, "then": {"required": ["input"], "properties": {"input": {"$ref": "#/$defs/answerInput"}, "options": {"$ref": "#/$defs/answerOptions"}}}},
+        {"if": {"properties": {"capability": {"const": "transform"}}}, "then": {"required": ["input", "options"], "properties": {"input": {"$ref": "#/$defs/textInput"}, "options": {"$ref": "#/$defs/transformOptions"}}}},
+        {"if": {"properties": {"capability": {"const": "transcribe"}}}, "then": {"required": ["input"], "properties": {"input": {"$ref": "#/$defs/transcribeInput"}, "options": {"$ref": "#/$defs/transcribeOptions"}}}},
+        {"if": {"properties": {"capability": {"const": "speak"}}}, "then": {"required": ["input"], "properties": {"input": {"$ref": "#/$defs/textInput"}, "options": {"$ref": "#/$defs/speakOptions"}}}},
+        {"if": {"properties": {"capability": {"const": "describe"}}}, "then": {"required": ["input"], "properties": {"input": {"$ref": "#/$defs/describeInput"}, "options": {"$ref": "#/$defs/describeOptions"}}}}
+      ]
+    },
+    "audioData": {
+      "type": "object",
+      "properties": {
+        "format": {"type": "string", "description": "wav, ogg, pcm_s16le ..."},
+        "rate": {"type": "integer", "minimum": 1},
+        "data": {"$ref": "#/$defs/base64"},
+        "stream": {"type": "boolean", "description": "the audio follows in request.input calls"}
+      }
+    },
+    "imageData": {
+      "type": "object",
+      "required": ["data"],
+      "properties": {"format": {"type": "string", "description": "png, jpeg ..."}, "data": {"$ref": "#/$defs/base64"}}
+    },
+    "answerOptions": {"type": "object", "properties": {
+      "speak": {"type": "boolean", "description": "also answer with speech: audio pieces after the text"},
+      "voice": {"type": "string", "description": "a voice id of hello's voices, for the speech"}}},
+    "transcribeOptions": {"type": "object", "properties": {
+      "language": {"type": "string", "description": "the language spoken, when the app knows it; else the model finds it"}}},
+    "speakOptions": {"type": "object", "properties": {
+      "voice": {"type": "string", "description": "a voice id of hello's voices"},
+      "language": {"type": "string"},
+      "output": {"enum": ["audio", "play"], "description": "audio: audio pieces sentence by sentence (the default); play: the service plays it through the person's audio output and sends played pieces"}}},
+    "describeOptions": {"type": "object", "properties": {
+      "task": {"enum": ["describe", "read"], "description": "describe: what the image shows (the default); read: the text written in it"},
+      "question": {"type": "string", "description": "an answer to a question about the image instead"}}},
+    "textInput": {"type": "object", "required": ["text"], "properties": {"text": {"type": "string"}}},
+    "answerInput": {
+      "type": "object",
+      "anyOf": [{"required": ["text"]}, {"required": ["images"]}, {"required": ["audio"]}],
+      "properties": {
+        "text": {"type": "string"},
+        "images": {"type": "array", "items": {"$ref": "#/$defs/imageData"}},
+        "audio": {"$ref": "#/$defs/audioData"}
+      }
+    },
+    "transcribeInput": {"type": "object", "required": ["audio"], "properties": {"audio": {"$ref": "#/$defs/audioData"}}},
+    "describeInput": {"type": "object", "required": ["image"], "properties": {"image": {"$ref": "#/$defs/imageData"}}},
+    "transformOptions": {
+      "type": "object",
+      "required": ["transformation"],
+      "properties": {
+        "transformation": {"enum": ["summarize", "shorten", "bullets", "fix", "rewrite", "translate", "free"]},
+        "language": {"type": "string", "description": "translate: the language to translate into; otherwise the result is in the language of the text"},
+        "tone": {"type": "string", "description": "rewrite: the tone"},
+        "instruction": {"type": "string", "description": "free: what to do with the text"}
+      },
+      "allOf": [
+        {"if": {"properties": {"transformation": {"const": "translate"}}}, "then": {"required": ["language"]}},
+        {"if": {"properties": {"transformation": {"const": "free"}}}, "then": {"required": ["instruction"]}}
+      ]
+    },
+    "methods": {
+      "hello": {
+        "params": {"type": "object"},
+        "result": {
+          "type": "object",
+          "required": ["version", "app", "sandboxed", "permissions", "capabilities", "languages", "voices", "max_request_bytes", "max_result_chars"],
+          "properties": {
+            "version": {"const": 1},
+            "app": {"type": "string", "description": "who the system takes the caller for"},
+            "sandboxed": {"type": "boolean"},
+            "permissions": {"$ref": "#/$defs/permissions"},
+            "capabilities": {"type": "array", "items": {"$ref": "#/$defs/capability"}},
+            "languages": {"type": "array", "items": {"$ref": "#/$defs/language"}},
+            "voices": {"type": "array", "items": {"$ref": "#/$defs/voice"}},
+            "max_request_bytes": {"type": "integer", "minimum": 1},
+            "max_result_chars": {"type": "integer", "minimum": 1}
+          }
+        }
+      },
+      "status": {
+        "params": {"type": "object"},
+        "result": {
+          "type": "object",
+          "required": ["engine"],
+          "properties": {"engine": {
+            "type": "object",
+            "required": ["running", "pid", "starts", "loaded", "loads"],
+            "properties": {
+              "running": {"type": "boolean"},
+              "pid": {"type": ["integer", "null"]},
+              "starts": {"type": "integer", "minimum": 0, "description": "engine processes started"},
+              "loaded": {"type": "boolean"},
+              "loads": {"type": "integer", "minimum": 0, "description": "times the model was loaded"}
+            }
+          }}
+        }
+      },
+      "permission.get": {"params": {"type": "object"}, "result": {"$ref": "#/$defs/permissions"}},
+      "permission.set": {
+        "params": {
+          "type": "object",
+          "required": ["app"],
+          "properties": {"app": {"type": "string"}, "use": {"$ref": "#/$defs/permissionState"}, "background": {"$ref": "#/$defs/permissionState"}}
+        },
+        "result": {"$ref": "#/$defs/permissions"}
+      },
+      "permission.list": {
+        "params": {"type": "object"},
+        "result": {"type": "object", "required": ["apps"], "properties": {"apps": {"type": "object", "additionalProperties": {"$ref": "#/$defs/permissions"}}}}
+      },
+      "usage.list": {
+        "params": {"type": "object", "properties": {"app": {"type": ["string", "null"]}}},
+        "result": {
+          "type": "object",
+          "required": ["entries"],
+          "properties": {"entries": {"type": "array", "items": {
+            "type": "object",
+            "required": ["app", "capability", "started", "compute_ms"],
+            "properties": {
+              "app": {"type": "string"},
+              "capability": {"$ref": "#/$defs/capabilityName"},
+              "started": {"type": "integer", "description": "unix time, seconds"},
+              "compute_ms": {"type": "integer", "minimum": 0}
+            }
+          }}}
+        }
+      },
+      "usage.clear": {"params": {"type": "object", "properties": {"app": {"type": ["string", "null"]}}}, "result": {"type": "object"}},
+      "request.start": {
+        "params": {"$ref": "#/$defs/startParams"},
+        "result": {
+          "type": "object",
+          "required": ["request", "priority"],
+          "properties": {"request": {"type": "string"}, "priority": {"enum": ["foreground", "background"]}}
+        }
+      },
+      "request.input": {
+        "params": {"type": "object", "required": ["request", "audio"], "properties": {"request": {"type": "string"}, "audio": {"$ref": "#/$defs/base64"}, "last": {"type": "boolean"}}},
+        "result": {"type": "object"}
+      },
+      "request.stop": {"params": {"type": "object", "required": ["request"], "properties": {"request": {"type": "string"}}}, "result": {"type": "object"}},
+      "conversation.open": {
+        "params": {"type": "object", "properties": {"instruction": {"type": ["string", "null"], "maxLength": 4000}}},
+        "result": {"type": "object", "required": ["conversation"], "properties": {"conversation": {"type": "string"}}}
+      },
+      "conversation.turn": {
+        "params": {
+          "type": "object",
+          "required": ["conversation", "input"],
+          "properties": {
+            "conversation": {"type": "string"},
+            "input": {"$ref": "#/$defs/answerInput"},
+            "options": {"type": "object"},
+            "bounds": {"$ref": "#/$defs/bounds"},
+            "priority": {"enum": ["foreground", "background"]}
+          }
+        },
+        "result": {"$ref": "#/$defs/methods/request.start/result"}
+      },
+      "conversation.close": {"params": {"type": "object", "required": ["conversation"], "properties": {"conversation": {"type": "string"}}}, "result": {"type": "object"}}
+    }
+  }
+}

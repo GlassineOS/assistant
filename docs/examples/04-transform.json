@@ -1,0 +1,97 @@
+{
+  "title": "transform: a named transformation of a text the app supplies",
+  "lines": [
+    {
+      "from": "app",
+      "line": {
+        "id": 1,
+        "method": "request.start",
+        "params": {
+          "capability": "transform",
+          "input": {
+            "text": "Der Hund lief schnell durch den Park und bellte laut."
+          },
+          "options": {
+            "transformation": "translate",
+            "language": "en"
+          }
+        }
+      }
+    },
+    {
+      "from": "service",
+      "line": {
+        "id": 1,
+        "result": {
+          "request": "r3",
+          "priority": "foreground"
+        }
+      }
+    },
+    {
+      "from": "service",
+      "line": {
+        "event": "piece",
+        "request": "r3",
+        "index": 0,
+        "kind": "text",
+        "text": "The dog ran quickly through the park and barked loudly."
+      }
+    },
+    {
+      "from": "service",
+      "line": {
+        "event": "end",
+        "request": "r3",
+        "reason": "finished",
+        "compute_ms": 640
+      }
+    },
+    {
+      "from": "app",
+      "line": {
+        "id": 2,
+        "method": "request.start",
+        "params": {
+          "capability": "transform",
+          "input": {
+            "text": "i has went to teh shop"
+          },
+          "options": {
+            "transformation": "fix"
+          },
+          "private": true
+        }
+      }
+    },
+    {
+      "from": "service",
+      "line": {
+        "id": 2,
+        "result": {
+          "request": "r4",
+          "priority": "foreground"
+        }
+      }
+    },
+    {
+      "from": "service",
+      "line": {
+        "event": "piece",
+        "request": "r4",
+        "index": 0,
+        "kind": "text",
+        "text": "I went to the shop."
+      }
+    },
+    {
+      "from": "service",
+      "line": {
+        "event": "end",
+        "request": "r4",
+        "reason": "finished",
+        "compute_ms": 310
+      }
+    }
+  ]
+}

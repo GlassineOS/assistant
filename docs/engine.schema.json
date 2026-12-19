@@ -1,0 +1,106 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://glassine.org/schemas/assistant-engine-1.json",
+  "title": "GlassineOS assistant engine line contract, version 1",
+  "description": "Lines of JSON on the engine's stdin (messages from the front) and stdout (replies), docs/engine.md. $defs/message is one line to the engine, $defs/reply one line from it; $defs/replies holds each message's reply.",
+  "$defs": {
+    "message": {
+      "type": "object",
+      "required": ["op", "id"],
+      "properties": {
+        "op": {"enum": ["hello", "load", "begin", "input", "step", "stop", "drop"]},
+        "id": {"type": "integer", "minimum": 1}
+      },
+      "allOf": [
+        {"if": {"properties": {"op": {"const": "hello"}}}, "then": {"required": ["version"], "properties": {"version": {"const": 1}}}},
+        {"if": {"properties": {"op": {"const": "begin"}}}, "then": {"required": ["request", "capability", "input", "options", "bounds", "stream"], "properties": {
+          "request": {"type": "string"},
+          "capability": {"enum": ["answer", "transform", "transcribe", "speak", "describe"]},
+          "input": {"type": "object"},
+          "options": {"type": "object"},
+          "bounds": {"$ref": "#/$defs/bounds"},
+          "stream": {"type": "boolean"},
+          "conversation": {"type": "string"},
+          "instruction": {"type": "string"}
+        }}},
+        {"if": {"properties": {"op": {"const": "input"}}}, "then": {"required": ["request", "audio", "last"], "properties": {"request": {"type": "string"}, "audio": {"type": "string"}, "last": {"type": "boolean"}}}},
+        {"if": {"properties": {"op": {"const": "step"}}}, "then": {"required": ["request"], "properties": {"request": {"type": "string"}}}},
+        {"if": {"properties": {"op": {"const": "stop"}}}, "then": {"required": ["request"], "properties": {"request": {"type": "string"}}}},
+        {"if": {"properties": {"op": {"const": "drop"}}}, "then": {"required": ["conversation"], "properties": {"conversation": {"type": "string"}}}}
+      ]
+    },
+    "bounds": {
+      "type": "object",
+      "properties": {
+        "max_chars": {"type": "integer", "minimum": 1},
+        "max_seconds": {"type": "number", "exclusiveMinimum": 0},
+        "languages": {"type": "array", "items": {"type": "string"}},
+        "style": {"type": "string"}
+      }
+    },
+    "reply": {
+      "type": "object",
+      "required": ["id"],
+      "oneOf": [
+        {"required": ["ok"], "properties": {"ok": {"const": true}}, "not": {"required": ["error"]}},
+        {"required": ["error"], "not": {"required": ["ok"]}, "properties": {"error": {"$ref": "#/$defs/error"}}}
+      ],
+      "properties": {
+        "id": {"type": "integer", "minimum": 1},
+        "dropped": {"type": "array", "items": {"type": "string"}, "description": "conversations the engine let go of; may be on any reply"}
+      }
+    },
+    "error": {
+      "type": "object",
+      "required": ["code"],
+      "properties": {
+        "code": {"enum": ["bad-request", "unsupported", "no-model", "out-of-memory", "busy", "failed"]},
+        "message": {"type": "string", "description": "for the engine's own diagnostics; the front never passes it on"}
+      }
+    },
+    "piece": {
+      "type": "object",
+      "required": ["kind"],
+      "properties": {"kind": {"enum": ["text", "partial", "audio", "played"]}},
+      "allOf": [
+        {"if": {"properties": {"kind": {"enum": ["text", "partial", "played"]}}}, "then": {"required": ["text"], "properties": {"text": {"type": "string"}}}},
+        {"if": {"properties": {"kind": {"const": "audio"}}}, "then": {"required": ["format", "rate", "channels", "data"], "properties": {"format": {"enum": ["pcm_s16le"]}, "rate": {"type": "integer", "minimum": 1}, "channels": {"type": "integer", "minimum": 1}, "data": {"type": "string"}, "text": {"type": "string"}}}}
+      ]
+    },
+    "replies": {
+      "hello": {
+        "type": "object",
+        "required": ["id", "ok", "version", "capabilities", "languages", "voices", "max_request_bytes", "max_parallel", "max_step_ms"],
+        "properties": {
+          "id": {"type": "integer"},
+          "ok": {"const": true},
+          "version": {"const": 1},
+          "capabilities": {"type": "array", "items": {"type": "object", "required": ["name", "inputs", "outputs"], "properties": {
+            "name": {"enum": ["answer", "transform", "transcribe", "speak", "describe"]},
+            "inputs": {"type": "array", "items": {"enum": ["text", "image", "audio"]}},
+            "outputs": {"type": "array", "items": {"enum": ["text", "audio", "play"]}}
+          }}},
+          "languages": {"type": "array", "items": {"type": "object", "required": ["code", "quality"], "properties": {"code": {"type": "string"}, "quality": {"enum": ["good", "fair", "basic"]}}}},
+          "voices": {"type": "array", "items": {"type": "object", "required": ["id", "language", "fast"], "properties": {"id": {"type": "string"}, "language": {"type": "string"}, "fast": {"type": "boolean"}}}},
+          "max_request_bytes": {"type": "integer", "minimum": 1},
+          "max_parallel": {"type": "integer", "minimum": 1},
+          "max_step_ms": {"type": "integer", "minimum": 1},
+          "memory_bytes": {"type": "integer", "minimum": 0}
+        }
+      },
+      "step": {
+        "type": "object",
+        "required": ["id", "ok", "pieces", "state"],
+        "properties": {
+          "id": {"type": "integer"},
+          "ok": {"const": true},
+          "pieces": {"type": "array", "items": {"$ref": "#/$defs/piece"}},
+          "state": {"enum": ["more", "input", "done"]},
+          "reason": {"enum": ["finished", "length", "refused"]}
+        },
+        "if": {"properties": {"state": {"const": "done"}}},
+        "then": {"required": ["reason"]}
+      }
+    }
+  }
+}

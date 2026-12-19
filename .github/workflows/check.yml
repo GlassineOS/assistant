@@ -1,0 +1,25 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+name: check
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      # the same image `make docker-check` uses: pinned Rust, rustfmt, clippy, dbus
+      - name: Build the check image
+        run: docker build -t glassine-assistant-dev -f tools/dev.Dockerfile tools
+      # make check: rustfmt, clippy -D warnings, the unit and integration tests
+      - name: make check
+        run: |
+          docker run --user "$(id -u):$(id -g)" -v "$PWD:/w" -w /w \
+            -e HOME=/tmp -e CARGO_HOME=/w/.cargo-home glassine-assistant-dev make check

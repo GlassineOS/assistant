@@ -1,0 +1,59 @@
+{
+  "title": "permission-needed: never asked, and background use that the person has not turned on",
+  "lines": [
+    {
+      "from": "app",
+      "line": {
+        "id": 1,
+        "method": "request.start",
+        "params": {
+          "capability": "transform",
+          "input": {
+            "text": "x"
+          },
+          "options": {
+            "transformation": "shorten"
+          }
+        }
+      }
+    },
+    {
+      "from": "service",
+      "line": {
+        "id": 1,
+        "error": {
+          "code": "permission-needed",
+          "message": "the person hasn't said whether this app may use the assistant",
+          "permission": "use",
+          "state": "unasked"
+        }
+      }
+    },
+    {
+      "from": "app",
+      "line": {
+        "id": 2,
+        "method": "request.start",
+        "params": {
+          "capability": "answer",
+          "input": {
+            "text": "x"
+          },
+          "priority": "background"
+        }
+      }
+    },
+    {
+      "from": "service",
+      "line": {
+        "id": 2,
+        "error": {
+          "code": "permission-needed",
+          "message": "this app may not use the assistant in the background unless the person turns it on",
+          "permission": "background",
+          "state": "unasked"
+        }
+      }
+    }
+  ]
+}

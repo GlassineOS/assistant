@@ -1,0 +1,77 @@
+{
+  "title": "answer: a reply to a prompt, written as it is produced; the first request loads the model",
+  "lines": [
+    {
+      "from": "app",
+      "line": {
+        "id": 1,
+        "method": "request.start",
+        "params": {
+          "capability": "answer",
+          "input": {
+            "text": "Why is the sky blue?"
+          },
+          "bounds": {
+            "max_chars": 400,
+            "style": "two short sentences"
+          }
+        }
+      }
+    },
+    {
+      "from": "service",
+      "line": {
+        "id": 1,
+        "result": {
+          "request": "r1",
+          "priority": "foreground"
+        }
+      }
+    },
+    {
+      "from": "service",
+      "line": {
+        "event": "state",
+        "request": "r1",
+        "state": "loading"
+      }
+    },
+    {
+      "from": "service",
+      "line": {
+        "event": "state",
+        "request": "r1",
+        "state": "running"
+      }
+    },
+    {
+      "from": "service",
+      "line": {
+        "event": "piece",
+        "request": "r1",
+        "index": 0,
+        "kind": "text",
+        "text": "Air scatters blue light more than red. "
+      }
+    },
+    {
+      "from": "service",
+      "line": {
+        "event": "piece",
+        "request": "r1",
+        "index": 1,
+        "kind": "text",
+        "text": "That scattered light reaches your eyes from every direction."
+      }
+    },
+    {
+      "from": "service",
+      "line": {
+        "event": "end",
+        "request": "r1",
+        "reason": "finished",
+        "compute_ms": 1840
+      }
+    }
+  ]
+}

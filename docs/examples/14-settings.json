@@ -1,0 +1,94 @@
+{
+  "title": "Settings (unsandboxed): permissions, the usage list and clearing it",
+  "lines": [
+    {
+      "from": "app",
+      "line": {
+        "id": 1,
+        "method": "permission.set",
+        "params": {
+          "app": "org.example.Notes",
+          "use": "allowed",
+          "background": "allowed"
+        }
+      }
+    },
+    {
+      "from": "service",
+      "line": {
+        "id": 1,
+        "result": {
+          "use": "allowed",
+          "background": "allowed"
+        }
+      }
+    },
+    {
+      "from": "app",
+      "line": {
+        "id": 2,
+        "method": "permission.list",
+        "params": {}
+      }
+    },
+    {
+      "from": "service",
+      "line": {
+        "id": 2,
+        "result": {
+          "apps": {
+            "org.example.Notes": {
+              "use": "allowed",
+              "background": "allowed"
+            },
+            "org.glassine.Keyboard": {
+              "use": "allowed",
+              "background": "unasked"
+            }
+          }
+        }
+      }
+    },
+    {
+      "from": "app",
+      "line": {
+        "id": 3,
+        "method": "usage.list",
+        "params": {
+          "app": "org.example.Notes"
+        }
+      }
+    },
+    {
+      "from": "service",
+      "line": {
+        "id": 3,
+        "result": {
+          "entries": [
+            {
+              "app": "org.example.Notes",
+              "capability": "describe",
+              "started": 1766140000,
+              "compute_ms": 4100
+            }
+          ]
+        }
+      }
+    },
+    {
+      "from": "app",
+      "line": {
+        "id": 4,
+        "method": "usage.clear",
+        "params": {}
+      }
+    },
+    {
+      "from": "service",
+      "line": {
+        "id": 4,
+        "result": {}
+      }
+    }
+  ]
+}
