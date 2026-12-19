@@ -1,0 +1,140 @@
+# Feature Specification: The assistant app
+
+**Feature Branch**: `002-assistant-app`
+**Status**: Draft
+**Input**: An app where the person talks with the assistant: asking by typing, writing with
+the pen or speaking, showing it an image, and getting the answer written and, if they want,
+spoken; with conversations kept on the device under the person's control. Built only on the
+public assistant service interface (spec 001).
+
+## Context
+
+The assistant service (spec 001) offers the model to the whole system. The person also needs a
+place to talk with it directly: to ask a question, to continue a conversation, to show it a page
+or a photo. This app is that place.
+
+The app has no private way into the service. It uses the public interface exactly as a
+third-party app would, so what it can do, any app can, and every gap the app finds is a gap in
+the interface.
+
+On an e-ink screen, text that is written word by word costs refreshes and ghosts. The app
+shows answers as they are produced, but in steps the screen handles well.
+
+## User scenarios
+
+### Scenario 1 – A typed question (Priority: P1)
+
+**Given** the app is open, **When** the person types a question and sends it, **Then** the
+answer appears below it within seconds, grows in readable steps (whole words, then whole lines)
+without the screen flashing, and the person can stop it at any point.
+
+### Scenario 2 – A handwritten question (Priority: P1)
+
+**Given** the app is open, **When** the person writes the question with the pen in the input
+area, **Then** it is read as text, shown for checking, and sent when they confirm, as with any
+handwriting field of the system.
+
+### Scenario 3 – A spoken question with a spoken answer (Priority: P1)
+
+**Given** the app is open, **When** the person holds the microphone button and asks in English,
+**Then** their words appear as they speak, the question is sent when they let go, the answer is
+written and read aloud in English, and tapping Stop silences it at once.
+
+### Scenario 4 – Showing an image (Priority: P2)
+
+**Given** a photo, a screenshot or a page of a document the person picks through the system's
+file and screenshot dialogs, **When** they ask about it, **Then** the answer refers to what the
+image shows, and the image is shown small beside the question.
+
+### Scenario 5 – Continuing and finding conversations (Priority: P2)
+
+**Given** earlier conversations, **When** the person opens one from the list, **Then** they can
+continue it where it ended; **When** they delete one, or all, **Then** nothing of it is left on
+the device.
+
+### Scenario 6 – The assistant can't start (Priority: P1)
+
+**Given** too little free memory, **When** the person asks something, **Then** the app says in
+plain words that the assistant needs more free memory, names what would free it (closing other
+apps), and keeps the question so the person can send it again with one tap.
+
+## Requirements
+
+- **FR-001**: The app uses only the public assistant service interface (spec 001) for anything
+  the model does. It runs as a sandboxed app with only the documented permission, so it proves
+  that permission is enough.
+- **FR-002**: Input: typing (with the system keyboard), writing with the pen (the system's
+  handwriting for apps), and speaking (push to talk, with the words shown while speaking). The
+  three can be mixed in one question.
+- **FR-003**: Images: the person can add photos, screenshots and document pages through the
+  system's dialogs. The app never reads the screen or files by itself.
+- **FR-004**: Answers are shown as they are produced, in steps that suit e-ink: only the changed
+  lines redrawn, no full-screen refresh during an answer, and updates no more often than
+  [NEEDS CLARIFICATION: the update rate for text; the e-ink side defines none yet that an app can
+  rely on].
+- **FR-005**: Answers can be read aloud: on request per answer, or always for spoken questions
+  (a setting). Reading aloud follows the language of the answer.
+- **FR-006**: Every running answer, transcription and reading aloud can be stopped with one tap,
+  and stops at once.
+- **FR-007**: Conversations are kept on the device by the app, in the person's own data, only if
+  the person keeps history on (on by default). The person can delete one conversation or all of
+  them; deleted means gone. Private conversations (a toggle per conversation) are never kept.
+- **FR-008**: Continuing a kept conversation works after the app, the service or the device
+  restarted.
+- **FR-009**: The app speaks the person's language: its own text follows the system language, and
+  the assistant answers in the language the person used unless they ask for another.
+- **FR-010**: Every refusal of the service (turned off, not enough memory, loading, stopped) is
+  shown in plain words with what the person can do, never as an empty answer.
+- **FR-011**: The person can copy an answer, share it to another app through the system's share
+  dialog, or insert it where they came from when the app was opened from another app.
+- **FR-012**: No network use, no accounts, no telemetry.
+
+## Key entities
+
+- **Conversation**: questions and answers, with their images, kept by the app (FR-007).
+- **Question**: typed, written or spoken text, optionally with images.
+- **Answer**: text produced by the service, optionally spoken.
+
+## Contracts
+
+| Contract | Owned / consumed | Version | Spec location |
+|---|---|---|---|
+| Assistant service interface | consumed | 1 | spec 001 |
+| Handwriting for apps (pen interface) | consumed | 1 | GlassineOS/handwriting spec 004 |
+| File, screenshot and share dialogs | consumed (the system's portals) | — | — |
+| E-ink text update rate | consumed | [NEEDS CLARIFICATION: none specified] | GlassineOS/epd |
+
+## Device scope and risk
+
+Device-neutral. No device risk. User data: the conversations the app keeps, deleted on request
+(FR-007).
+
+## Acceptance
+
+Host level:
+
+- a typed, a handwritten (stand-in pen) and a spoken (recorded audio) question each get an
+  answer through the public interface only;
+- with history off, or in a private conversation, nothing is written to the person's data;
+- a deleted conversation leaves nothing on disk;
+- every service refusal maps to its plain-words message;
+- stopping an answer stops it at the service.
+
+Product level: in the images acceptance suite, the person asks a spoken question, gets a written
+and spoken answer, and stops the speech; the screen shows no full-screen flash during the
+answer.
+
+## Out of scope
+
+- The assistant acting on other apps or the system.
+- Syncing conversations between devices.
+- Choosing or installing models (the service's concern).
+
+## Success criteria
+
+- **SC-001**: A spoken question gets its first written words within [NEEDS CLARIFICATION:
+  target] of the person letting go, with the model loaded, on the slowest supported device.
+- **SC-002**: During an answer the screen shows no full-screen refresh, and text updates come no
+  more often than FR-004 allows, measured by the display's update log.
+- **SC-003**: The app itself, without the model, uses less memory than any other app the system
+  ships with a text view.
