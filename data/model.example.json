@@ -6,22 +6,66 @@
     "audio_in": "model/mm-audio_in.gguf",
     "speech_out": "model/mm-speech_out.gguf"
   },
-  "capabilities": ["answer", "transform", "transcribe", "describe", "speak"],
+  "capabilities": [
+    "answer",
+    "transform",
+    "transcribe",
+    "describe",
+    "speak"
+  ],
   "languages": [
-    {"code": "en", "quality": "good"},
-    {"code": "de", "quality": "good"},
-    {"code": "fr", "quality": "good"},
-    {"code": "es", "quality": "good"},
-    {"code": "it", "quality": "fair"},
-    {"code": "pt", "quality": "fair"},
-    {"code": "ja", "quality": "fair"},
-    {"code": "ko", "quality": "fair"},
-    {"code": "zh", "quality": "fair"},
-    {"code": "ar", "quality": "basic"}
+    {
+      "code": "en",
+      "quality": "good"
+    },
+    {
+      "code": "de",
+      "quality": "good"
+    },
+    {
+      "code": "fr",
+      "quality": "good"
+    },
+    {
+      "code": "es",
+      "quality": "good"
+    },
+    {
+      "code": "it",
+      "quality": "fair"
+    },
+    {
+      "code": "pt",
+      "quality": "fair"
+    },
+    {
+      "code": "ja",
+      "quality": "fair"
+    },
+    {
+      "code": "ko",
+      "quality": "fair"
+    },
+    {
+      "code": "zh",
+      "quality": "fair"
+    },
+    {
+      "code": "ar",
+      "quality": "basic"
+    }
   ],
   "voices": [
-    {"id": "female", "language": "*", "fast": false},
-    {"id": "male", "language": "*", "fast": false}
+    {
+      "id": "female",
+      "language": "*",
+      "fast": false
+    },
+    {
+      "id": "male",
+      "language": "*",
+      "fast": false
+    }
   ],
   "memory_bytes": 3221225472,
   "threads": 0,
@@ -33,5 +77,16 @@
   "max_request_bytes": 8388608,
   "max_audio_seconds": 120,
   "image_max_tokens": 512,
-  "default_language": "en"
+  "default_language": "en",
+  "sampling": {
+    "temperature": 0.3,
+    "min_p": 0.15,
+    "repeat_penalty": 1.05,
+    "repeat_last_n": 256,
+    "dry_multiplier": 0.8,
+    "dry_base": 1.75,
+    "dry_allowed_length": 2,
+    "dry_last_n": -1,
+    "seed": 1
+  }
 }

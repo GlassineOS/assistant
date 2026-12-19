@@ -28,6 +28,22 @@ struct Manifest {
     int image_max_tokens = 0;     // 0 = the encoder's own
     std::string default_language = "en";
     std::string default_voice;
+    // text sampling (manifest "sampling"); the defaults are greedy with no penalties
+    struct Sampling {
+        float temperature = 0.0f;     // 0 = greedy (the most likely token after the penalties)
+        int top_k = 0;                // 0 = off
+        float top_p = 1.0f;
+        float min_p = 0.0f;
+        float repeat_penalty = 1.0f;  // 1 = off
+        int repeat_last_n = 64;
+        float presence_penalty = 0.0f;
+        float frequency_penalty = 0.0f;
+        float dry_multiplier = 0.0f;  // 0 = off
+        float dry_base = 1.75f;
+        int dry_allowed_length = 2;
+        int dry_last_n = -1;          // -1 = the whole answer
+        uint32_t seed = 0;            // with temperature > 0: the same seed gives the same answer
+    } sampling;
 
     // Reads the manifest at path. Returns false with a message in err when it is missing or invalid.
     bool load(const std::string & path, std::string & err);

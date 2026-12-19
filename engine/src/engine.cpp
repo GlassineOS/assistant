@@ -530,6 +530,26 @@ struct EngineImpl {
         return s;
     }
 
+    // the manifest's "sampling": penalties first, then the filters, then greedy or a seeded draw
+    common_params_sampling text_sampling() const {
+        const Manifest::Sampling & m = mf.sampling;
+        common_params_sampling sp;
+        sp.temp = m.temperature;
+        sp.top_k = m.temperature > 0.0f ? m.top_k : 1;
+        sp.top_p = m.top_p;
+        sp.min_p = m.min_p;
+        sp.penalty_repeat = m.repeat_penalty;
+        sp.penalty_last_n = m.repeat_last_n;
+        sp.penalty_present = m.presence_penalty;
+        sp.penalty_freq = m.frequency_penalty;
+        sp.dry_multiplier = m.dry_multiplier;
+        sp.dry_base = m.dry_base;
+        sp.dry_allowed_length = m.dry_allowed_length;
+        sp.dry_penalty_last_n = m.dry_last_n;
+        sp.seed = m.seed;
+        return sp;
+    }
+
     void build_messages(Request & r) {
         const std::string marker = mtmd_default_marker();
         std::string sys, user;
@@ -884,9 +904,7 @@ struct EngineImpl {
                 if (!r->conv.empty()) { slots[r->slot].conv = r->conv; }
                 else { clear_seq(r->slot); }
                 build_messages(*r);
-                common_params_sampling sp;
-                sp.temp = 0.0f;  // greedy
-                sp.top_k = 1;
+                common_params_sampling sp = text_sampling();
                 r->smpl = common_sampler_init(model, sp);
                 r->st = St::Prefill;
                 start_job(r, [this, r]() { prefill(r); });

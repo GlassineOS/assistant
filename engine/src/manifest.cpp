@@ -72,6 +72,27 @@ bool Manifest::load(const std::string & path, std::string & err) {
     image_max_tokens = (int) std::max<int64_t>(0, num(j, "image_max_tokens", 0));
     if (!str(j, "default_language").empty()) { default_language = str(j, "default_language"); }
     default_voice = str(j, "default_voice");
+    if (j.contains("sampling") && j["sampling"].is_object()) {
+        const json & o = j["sampling"];
+        auto fl = [&](const char * k, float def, float lo, float hi) -> float {
+            if (!o.contains(k) || !o[k].is_number()) { return def; }
+            return std::clamp((float) o[k].get<double>(), lo, hi);
+        };
+        Sampling & s = sampling;
+        s.temperature = fl("temperature", s.temperature, 0.0f, 2.0f);
+        s.top_k = (int) std::clamp<int64_t>(num(o, "top_k", s.top_k), 0, 1000);
+        s.top_p = fl("top_p", s.top_p, 0.0f, 1.0f);
+        s.min_p = fl("min_p", s.min_p, 0.0f, 1.0f);
+        s.repeat_penalty = fl("repeat_penalty", s.repeat_penalty, 1.0f, 2.0f);
+        s.repeat_last_n = (int) std::clamp<int64_t>(num(o, "repeat_last_n", s.repeat_last_n), 0, 1 << 16);
+        s.presence_penalty = fl("presence_penalty", s.presence_penalty, 0.0f, 2.0f);
+        s.frequency_penalty = fl("frequency_penalty", s.frequency_penalty, 0.0f, 2.0f);
+        s.dry_multiplier = fl("dry_multiplier", s.dry_multiplier, 0.0f, 5.0f);
+        s.dry_base = fl("dry_base", s.dry_base, 1.0f, 4.0f);
+        s.dry_allowed_length = (int) std::clamp<int64_t>(num(o, "dry_allowed_length", s.dry_allowed_length), 1, 64);
+        s.dry_last_n = (int) std::clamp<int64_t>(num(o, "dry_last_n", s.dry_last_n), -1, 1 << 16);
+        s.seed = (uint32_t) std::clamp<int64_t>(num(o, "seed", s.seed), 0, 0xfffffffe);
+    }
     if (threads <= 0) {
         long n = sysconf(_SC_NPROCESSORS_ONLN);
         threads = n > 0 ? (int) n : 4;

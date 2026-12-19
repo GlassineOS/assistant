@@ -154,6 +154,17 @@ Everything but `text_model` is optional.
 | `image_max_tokens` | the encoder's | caps the tokens one image costs (less time and memory) |
 | `default_language` | `en` | for `transcribe`, `speak` and `answer` with `speak` when the request names none |
 | `default_voice` | first of `voices` | |
+| `sampling` | greedy, no penalties | how text answers pick their words, see below |
+
+`sampling` holds: `temperature` (0 = greedy: always the most likely word after the
+penalties; above 0 a draw from `seed`, so the same seed and input give the same answer),
+`top_k`, `top_p`, `min_p` (the draw's filters), `repeat_penalty` with `repeat_last_n`,
+`presence_penalty`, `frequency_penalty` (penalise words used recently), and `dry_multiplier`,
+`dry_base`, `dry_allowed_length`, `dry_last_n` (penalise continuing a phrase that already
+appeared in the answer, the longer the stronger; `dry_last_n` -1 = the whole answer). The
+penalties look at the answer only, not at the question, so a correction or rewrite that copies
+the input is not pushed away from it. Small models tend to loop under plain greedy decoding;
+a mild DRY and repeat penalty keeps them moving.
 
 `data/model.example.json` is an example. A capability is offered when the files for it are
 there: an encoder file that is missing is a capability that is left out of `hello`.
@@ -164,7 +175,7 @@ there: an encoder file that is missing is a capability that is left out of `hell
   `options.speak`), `transform`, `transcribe`, `describe`, `speak`. Images and audio together in
   one `answer` are `unsupported`. `speak` with `output: "play"` is `unsupported` (the engine has
   no audio output; `hello` lists only `audio`).
-- **Text** is greedy (no sampling). The chat template is the model's own, with its hidden
+- **Text** follows the manifest's `sampling` (greedy with no penalties when it has none). The chat template is the model's own, with its hidden
   reasoning switched off; the literal `<think>` tags are removed from the stream.
 - **Conversations** keep the model's state per conversation (a slot with its own context): a new turn
   only computes what is new. The slot count is `max_parallel + max_conversations`; the least
