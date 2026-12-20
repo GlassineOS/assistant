@@ -144,6 +144,10 @@ Everything but `text_model` is optional.
 | `voices` | `female`, `male` | what `hello` reports (`id`, `language`, `fast`); the `id` is the voice name the model knows; `"*"` as `language` means every language of `languages` |
 | `memory_bytes` | 0 | the memory the loaded model needs: the front's memory rule goes by it |
 | `threads` | online CPUs | threads for computing (decoding and encoding) |
+| `speech_first_frames` | 3 | frames (80 ms) in the first audio piece of a sentence |
+| `speech_chunk_frames` | 6 | frames in each later piece of a sentence |
+| `threadpool` | true | `false`: no thread pool, ggml starts its threads for every graph (the engine before it had one) |
+| `poll` | 0 | 0 to 100: how long a compute thread spins for work before it sleeps (0 sleeps at once; the thread pool lives as long as the engine) |
 | `context_tokens` | 4096 | tokens per conversation or request; more makes the conversation drop |
 | `max_new_tokens` | 1024 | the longest text answer (then `length`) |
 | `max_step_ms` | 200 | the step time `hello` promises (see below) |
@@ -196,8 +200,12 @@ there: an encoder file that is missing is a capability that is left out of `hell
   to be at least that.
 - **Streamed `transcribe`** collects the audio and transcribes it when `last` arrives: there
   are no `partial` pieces yet (the contract allows none).
-- **`speak`** returns one `audio` piece per sentence (`pcm_s16le`, mono, the voice's rate: 24000 Hz),
-  and `answer` with `speak` the text first and the sentences after it. `max_seconds` is honoured
+- **`speak`** returns the audio of a sentence in consecutive `audio` pieces as it is made
+  (`pcm_s16le`, mono, the voice's rate: 24000 Hz): a first piece of `speech_first_frames` frames
+  (80 ms each) so the speech starts at once, then pieces of `speech_chunk_frames` frames, the
+  rest at the end. The first piece of a sentence carries its `text`, the following ones carry
+  `"text": ""` and `"continued": true`; joined in order the pieces are the sentence's PCM. `answer`
+  with `speak` sends the text first and the sentences after it. `max_seconds` is honoured
   (`length`).
 - **Errors** found in the media (a file that is not an image, audio that cannot be decoded) are
   `bad-request` in reply to the first `step`, not to `begin` (`begin` does not compute).
@@ -386,7 +394,7 @@ A piece is an object with a `kind`:
 |---|---|---|
 | `text` | `text` | text that continues the result, in the order of the pieces |
 | `partial` | `text` | a provisional transcription of the audio so far; the next `partial` or the final `text` replaces it |
-| `audio` | `format` (`pcm_s16le`), `rate`, `channels`, `data` (base64), `text` (the sentence it says) | audio for one sentence, in order; sentences are prepared faster than they play when the voice is `fast` |
+| `audio` | `format` (`pcm_s16le`), `rate`, `channels`, `data` (base64), `text` (the sentence it says; empty on a continuation), `continued` (optional, `true`: more of the same sentence as the piece before) | audio of a sentence, in order; a sentence may come in several consecutive pieces (a first short one so playback starts early), each a seamless continuation of the PCM before it; sentences are prepared faster than they play when the voice is `fast`. A consumer that plays pieces as they come needs nothing more; one that wants whole sentences joins a piece with `continued` to the one before |
 | `played` | `text` | the engine played this sentence through the audio output (`speak` with `options.output` `play`) |
 
 The front numbers the pieces (`index`) and forwards them; it cuts a text piece at `max_chars`.

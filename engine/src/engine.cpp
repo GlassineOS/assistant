@@ -5,6 +5,8 @@
 #include "base64.hpp"
 
 #include "chat.h"
+#include "ggml-backend.h"
+#include "ggml-cpu.h"
 #include "common.h"
 #include "llama.h"
 #include "log.h"
@@ -85,7 +87,7 @@ struct Request {
 
     // job result
     std::optional<EngineError> job_err;
-    json job_piece;                   // an audio piece made by a speech job
+    std::deque<json> job_pieces;      // audio pieces made by a speech job (guarded by EngineImpl::mu), taken by step
     bool job_stop_speech = false;
 
     // generation
@@ -141,6 +143,7 @@ struct EngineImpl {
     llama_model * model = nullptr;
     llama_context * lctx = nullptr;
     llama_context * lctx_tts = nullptr;
+    ggml_threadpool_t pool = nullptr;  // shared by the text and speech contexts (one job runs at a time)
     mtmd_context * mc_vision = nullptr, * mc_audio = nullptr, * mc_speech = nullptr;
     common_chat_templates_ptr tmpls;
     mtmd_helper::gen_audio gen;
@@ -181,6 +184,7 @@ struct EngineImpl {
         if (mc_speech) { mtmd_free(mc_speech); }
         if (lctx_tts) { llama_free(lctx_tts); }
         if (lctx) { llama_free(lctx); }
+        if (pool) { ggml_threadpool_free(pool); }
         if (model) { llama_model_free(model); }
     }
 
@@ -251,6 +255,14 @@ struct EngineImpl {
         cp.kv_unified = false;
         lctx = llama_init_from_model(model, cp);
         if (!lctx) { return err_reply(id, "out-of-memory", "no context"); }
+        // without a pool ggml starts and joins its threads on every graph compute (a token, a frame);
+        // one pool kept for the engine's life, like llama-cli and llama-tts keep theirs
+        if (mf.threadpool) {
+            ggml_threadpool_params tpp = ggml_threadpool_params_default(mf.threads);
+            tpp.poll = mf.poll;
+            pool = ggml_threadpool_new(&tpp);
+            if (pool) { llama_attach_threadpool(lctx, pool, nullptr); }
+        }
         llama_set_abort_callback(lctx, [](void * p) { return ((std::atomic<bool> *) p)->load(); }, &abort_flag);
 
         tmpls = common_chat_templates_init(model, "");
@@ -285,6 +297,7 @@ struct EngineImpl {
             lctx_tts = llama_init_from_model(model, tp);
             if (!lctx_tts) { return err_reply(id, "out-of-memory", "no speech context"); }
             llama_set_abort_callback(lctx_tts, [](void * p) { return ((std::atomic<bool> *) p)->load(); }, &abort_flag);
+            if (pool) { llama_attach_threadpool(lctx_tts, pool, nullptr); }
             gen.init(lctx_tts, mc_speech);
             if (!gen.valid()) { return err_reply(id, "failed", "the speech pipeline did not start"); }
             common_params_sampling sp;
@@ -369,10 +382,20 @@ struct EngineImpl {
     }
 
     // waits up to ms for the job to end; true when it has
-    bool wait_job(int ms) {
+    // (or, with r, until a speech job of r has a piece ready)
+    bool wait_job(int ms, const Request * r = nullptr) {
         std::unique_lock<std::mutex> g(mu);
-        cv.wait_for(g, std::chrono::milliseconds(ms), [&] { return job_finished; });
+        cv.wait_for(g, std::chrono::milliseconds(ms), [&] { return job_finished || (r && !r->job_pieces.empty()); });
         return job_finished;
+    }
+
+    // moves the pieces a speech job has made to pieces; true when there were any
+    bool take_pieces(Request & r, json & pieces) {
+        std::lock_guard<std::mutex> g(mu);
+        const bool any = !r.job_pieces.empty();
+        for (auto & p : r.job_pieces) { pieces.push_back(std::move(p)); }
+        r.job_pieces.clear();
+        return any;
     }
 
     // joins a finished job; for a request that was stopped meanwhile, cleans up after it
@@ -788,6 +811,7 @@ struct EngineImpl {
         inp.speaker_ref = spk.get();
         inp.lang = r->lang.c_str();
         inp.out_type = MTMD_HELPER_GEN_AUDIO_OUTTYPE_PCM;
+        inp.stream = true;  // the audio of the frames comes while they are made, see publish() below
         if (gen.set_input(&inp) != 0) { throw EngineError{"failed", "the speech input was refused"}; }
         for (;;) {
             if (r->cancelled) { throw EngineError{"failed", "stopped"}; }
@@ -795,6 +819,8 @@ struct EngineImpl {
             if (rc < 0) { throw EngineError{"failed", "the speech prompt did not run"}; }
             if (rc == 0) { break; }
         }
+        const double prompt_ms = ms_since(t0);
+        double first_ms = -1;
         int max_new = gen.max_frames(0);
         if (r->max_seconds > 0) {
             int cap = (int) ((r->max_seconds - r->seconds_out) * 12.5) + 1;  // a frame is 80 ms
@@ -804,6 +830,33 @@ struct EngineImpl {
             llama_token t = common_sampler_sample(tts_smpl, lctx_tts, -1);
             common_sampler_accept(tts_smpl, t, true);
             return t;
+        };
+        const int ch = std::max(1, info.n_channels);
+        // the sentence's audio goes out in chunks as it is made: a first small one (speech starts
+        // sooner), then larger ones. The chunks are the PCM of the sentence cut in pieces, in order.
+        std::vector<float> pend;       // decoded samples not published yet
+        int32_t rate = 0;
+        bool first_chunk = true;
+        int64_t n_samples = 0;
+        auto publish = [&](bool last) {
+            const char * data = nullptr;
+            size_t len = 0;
+            int64_t n = 0;
+            if (gen.get_output(&rate, &data, &len, &n) != 0) { throw EngineError{"failed", "no audio came out"}; }
+            if (n > 0) { pend.insert(pend.end(), (const float *) data, (const float *) data + (size_t) n * ch); }
+            const size_t want = (size_t) (first_chunk ? mf.speech_first_frames : mf.speech_chunk_frames) * (size_t) (rate > 0 ? rate / 12.5 : 1920) * ch;
+            if (pend.empty() || (!last && pend.size() < want)) { return; }
+            auto pcm = f32_to_s16le(pend.data(), pend.size());
+            json piece = {{"kind", "audio"}, {"format", "pcm_s16le"}, {"rate", rate}, {"channels", ch},
+                          {"data", b64_encode(pcm.data(), pcm.size())}, {"text", first_chunk ? sentence : std::string()}};
+            if (!first_chunk) { piece["continued"] = true; }
+            first_chunk = false;
+            const int64_t ns = (int64_t) pend.size() / ch;
+            n_samples += ns;
+            r->seconds_out += rate > 0 ? (double) ns / rate : 0;
+            pend.clear();
+            if (first_ms < 0) { first_ms = ms_since(t0); }
+            { std::lock_guard<std::mutex> g(mu); r->job_pieces.push_back(std::move(piece)); cv.notify_all(); }
         };
         llama_token sampled = sample();
         const float * h = llama_get_embeddings_ith(lctx_tts, -1);
@@ -815,21 +868,15 @@ struct EngineImpl {
             if (gen.step_gen(sampled, h, &hn, &stop) != 0) { throw EngineError{"failed", "speech generation failed"}; }
             if (!hn) { break; }
             frames++;
+            publish(false);
             h = hn;
             sampled = sample();
         }
-        int32_t rate = 0;
-        const char * data = nullptr;
-        size_t len = 0;
-        int64_t n_samples = 0;
-        if (gen.get_output(&rate, &data, &len, &n_samples) != 0) { throw EngineError{"failed", "no audio came out"}; }
-        const int ch = std::max(1, info.n_channels);
-        auto pcm = f32_to_s16le((const float *) data, (size_t) n_samples * ch);
-        r->job_piece = {{"kind", "audio"}, {"format", "pcm_s16le"}, {"rate", rate}, {"channels", ch},
-                        {"data", b64_encode(pcm.data(), pcm.size())}, {"text", sentence}};
-        r->seconds_out += rate > 0 ? (double) n_samples / rate : 0;
+        if (gen.flush() != 0) { throw EngineError{"failed", "speech generation failed"}; }
+        publish(true);
         r->job_stop_speech = frames >= max_new && r->max_seconds > 0;
-        VLOG("%s speech: %d frames, %.1f s of audio in %.0f ms", r->id.c_str(), frames, rate > 0 ? (double) n_samples / rate : 0.0, ms_since(t0));
+        VLOG("%s speech: %d frames, %.1f s of audio in %.0f ms (prompt %.0f ms, first audio at %.0f ms, %.0f ms per frame)", r->id.c_str(), frames,
+             rate > 0 ? (double) n_samples / rate : 0.0, ms_since(t0), prompt_ms, first_ms, frames > 0 ? (ms_since(t0) - prompt_ms) / frames : 0.0);
     }
 
     // ---- step ---------------------------------------------------------------------------
@@ -887,7 +934,10 @@ struct EngineImpl {
                 { std::lock_guard<std::mutex> g(mu); active = job_active; owner = job_req; }
                 if (active) {
                     if (owner != r) { std::this_thread::sleep_for(std::chrono::milliseconds(std::min(20, budget))); return step_reply(id, pieces, "more"); }
-                    if (!wait_job(std::max(1, budget - (int) ms_since(t0)))) { return step_reply(id, pieces, "more"); }
+                    if (!wait_job(std::max(1, budget - (int) ms_since(t0)), r.get())) {
+                        take_pieces(*r, pieces);
+                        return step_reply(id, pieces, "more");
+                    }
                     reap();
                     if (r->job_err) { EngineError e = *r->job_err; return fail(id, r, e); }
                 }
@@ -982,12 +1032,9 @@ struct EngineImpl {
                 return out;
             }
             if (r->st == St::Speak) {
-                if (!r->job_piece.is_null()) {
-                    pieces.push_back(r->job_piece);
-                    r->job_piece = nullptr;
-                    if (r->job_stop_speech) { r->next_sentence = r->sentences.size(); r->reason = "length"; }
-                    return step_reply(id, pieces, "more");
-                }
+                const bool got = take_pieces(*r, pieces);
+                if (r->job_stop_speech) { r->next_sentence = r->sentences.size(); r->reason = "length"; }
+                if (got) { return step_reply(id, pieces, "more"); }
                 if (r->next_sentence >= r->sentences.size()) {
                     json out = step_reply(id, pieces, "done", r->reason.c_str());
                     finish(r);

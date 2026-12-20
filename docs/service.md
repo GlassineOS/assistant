@@ -143,7 +143,7 @@ they neither start the engine nor keep it from being released.
 | `answer` | `text`, `images` (list of `{format, data}`), `audio` (`{format, rate, data}`): at least one | `speak` (also answer with speech), `voice` | `text`; with `speak` also `audio` |
 | `transform` | `text` | `transformation`: `summarize`, `shorten`, `bullets`, `fix`, `rewrite`, `translate`, `free`; `language` (`translate`: required), `tone` (`rewrite`), `instruction` (`free`: required) | `text` |
 | `transcribe` | `audio`: `{format, rate, data}` recorded, or `{format, rate, stream: true}` and then `request.input` | `language` | `partial`, then `text` |
-| `speak` | `text` | `voice`, `language`, `output`: `audio` (default) or `play` | `audio` per sentence, or `played` |
+| `speak` | `text` | `voice`, `language`, `output`: `audio` (default) or `play` | `audio` (a sentence in one or more pieces), or `played` |
 | `describe` | `image`: `{format, data}` | `task`: `describe` (default) or `read` (the text written in it); `question` | `text` |
 
 The result of `transform` is in the language of the text unless `translate` names one.
@@ -196,7 +196,7 @@ Pieces by `kind`:
 |---|---|
 | `text` | `text`: continues the result |
 | `partial` | `text`: a provisional transcription; replaced by the next `partial` or the final `text` |
-| `audio` | `format` (`pcm_s16le`), `rate`, `channels`, `data` (base64), `text` (the sentence it says) |
+| `audio` | `format` (`pcm_s16le`), `rate`, `channels`, `data` (base64), `text` (the sentence it says; empty on a continuation), `continued` (optional, `true`: the piece continues the sentence of the piece before; a sentence can come in several pieces) |
 | `played` | `text`: the service played this sentence through the person's audio output |
 
 An app ignores a `kind` or an event it does not know.

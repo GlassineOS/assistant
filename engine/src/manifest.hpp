@@ -18,6 +18,10 @@ struct Manifest {
     std::vector<Voice> voices;
     uint64_t memory_bytes = 0;
     int threads = 0;              // 0 = number of online CPUs
+    int speech_first_frames = 3;  // speech: frames (80 ms each) before the first audio piece of a sentence goes out
+    int speech_chunk_frames = 6;  // speech: frames per later piece of the sentence
+    bool threadpool = true;       // one thread pool kept for the engine (false: ggml starts threads for every graph)
+    int poll = 0;                 // 0..100: how long a worker thread spins for work before it sleeps
     int context_tokens = 4096;    // per conversation / request
     int max_new_tokens = 1024;
     int max_step_ms = 200;
