@@ -27,6 +27,7 @@
 #include <mutex>
 #include <set>
 #include <thread>
+#include <sched.h>
 #include <unistd.h>
 
 using Clock = std::chrono::steady_clock;
@@ -229,6 +230,15 @@ struct EngineImpl {
         return r;
     }
 
+    // the cores this process may run on
+    static int available_cores() {
+        cpu_set_t set;
+        CPU_ZERO(&set);
+        if (sched_getaffinity(0, sizeof(set), &set) == 0 && CPU_COUNT(&set) > 0) { return CPU_COUNT(&set); }
+        long n = sysconf(_SC_NPROCESSORS_ONLN);
+        return n > 0 ? (int) n : 1;
+    }
+
     json load(int64_t id) {
         if (!have_manifest) { return err_reply(id, "no-model", manifest_error); }
         if (loaded) { return {{"id", id}, {"ok", true}}; }
@@ -300,7 +310,19 @@ struct EngineImpl {
             if (pool) { llama_attach_threadpool(lctx_tts, pool, nullptr); }
             gen.init(lctx_tts, mc_speech);
             if (!gen.valid()) { return err_reply(id, "failed", "the speech pipeline did not start"); }
+            // ggml's pools spin at their barriers: a second group of compute threads next to the backbone's
+            // is only safe on cores the backbone does not use (else both stall behind descheduled threads)
+            int codec_threads = mf.speech_codec_threads;
+            const int cores = available_cores();
+            if (codec_threads < 0) { codec_threads = std::clamp(cores - mf.threads, 0, 2); }
+            else if (codec_threads > 0 && mf.threads + codec_threads > cores) {
+                VLOG("speech_codec_threads %d + threads %d > %d cores: the codec runs in turn", codec_threads, mf.threads, cores);
+                codec_threads = 0;
+            }
+            gen.set_codec_threads(codec_threads);
+            VLOG("speech codec: %s, %d cores", codec_threads > 0 ? "own thread" : "in turn with the backbone", cores);
             common_params_sampling sp;
+            if (mf.speech_seed >= 0) { sp.seed = (uint32_t) mf.speech_seed; }
             tts_smpl = common_sampler_init(model, sp);
         }
         loaded = true;
@@ -811,6 +833,7 @@ struct EngineImpl {
         inp.speaker_ref = spk.get();
         inp.lang = r->lang.c_str();
         inp.out_type = MTMD_HELPER_GEN_AUDIO_OUTTYPE_PCM;
+        if (mf.speech_seed >= 0) { inp.seed = (uint32_t) mf.speech_seed; }
         inp.stream = true;  // the audio of the frames comes while they are made, see publish() below
         if (gen.set_input(&inp) != 0) { throw EngineError{"failed", "the speech input was refused"}; }
         for (;;) {

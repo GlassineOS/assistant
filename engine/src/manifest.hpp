@@ -20,6 +20,9 @@ struct Manifest {
     int threads = 0;              // 0 = number of online CPUs
     int speech_first_frames = 3;  // speech: frames (80 ms each) before the first audio piece of a sentence goes out
     int speech_chunk_frames = 6;  // speech: frames per later piece of the sentence
+    int speech_codec_threads = -1; // speech: threads of the codec thread that runs beside the backbone; 0 = the codec runs
+                                   // in turn with it, -1 = the cores the backbone leaves free (at most 2)
+    int64_t speech_seed = -1;      // speech: seed of the sampling of the audio codes, -1 = random (a fixed one for tests)
     bool threadpool = true;       // one thread pool kept for the engine (false: ggml starts threads for every graph)
     int poll = 0;                 // 0..100: how long a worker thread spins for work before it sleeps
     int context_tokens = 4096;    // per conversation / request

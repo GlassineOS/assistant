@@ -146,6 +146,8 @@ Everything but `text_model` is optional.
 | `threads` | online CPUs | threads for computing (decoding and encoding) |
 | `speech_first_frames` | 3 | frames (80 ms) in the first audio piece of a sentence |
 | `speech_chunk_frames` | 6 | frames in each later piece of a sentence |
+| `speech_codec_threads` | -1 | threads of the codec thread that runs beside the backbone (ggml's thread pools spin at their barriers, so two groups of compute threads on the same cores stall each other: several times slower per frame). -1 = the cores the process may use minus `threads`, at most 2; 0 = the codec runs in turn with the backbone. A value above the free cores is lowered to 0 |
+| `speech_seed` | -1 | seed of the sampling of the audio codes, -1 = random (a fixed one makes the speech repeatable, for tests) |
 | `threadpool` | true | `false`: no thread pool, ggml starts its threads for every graph (the engine before it had one) |
 | `poll` | 0 | 0 to 100: how long a compute thread spins for work before it sleeps (0 sleeps at once; the thread pool lives as long as the engine) |
 | `context_tokens` | 4096 | tokens per conversation or request; more makes the conversation drop |
