@@ -7,6 +7,37 @@ use glassine_assistant_client::{Error, Options};
 use serde_json::json;
 use std::time::{Duration, Instant};
 
+// An answer with `speak` is one request whose text and audio pieces come interleaved, in the
+// order the engine made them (docs/service.md, "Speech with an answer"): the audio is not held
+// back until the text is over.
+#[test]
+fn an_answer_with_speech_delivers_text_and_audio_interleaved() {
+    let env = Setup::new().app("org.example.Boxed", true).start();
+    env.permit("org.example.Boxed", Some("allowed"), None);
+    let mut c = env.client("org.example.Boxed");
+    let r = c
+        .start(
+            "answer",
+            json!({"text": "one two three four five six seven eight"}),
+            &Options::default().option("speak", true),
+        )
+        .unwrap();
+    let mut kinds = Vec::new();
+    loop {
+        let e = c.next_event().unwrap();
+        match e.kind.as_str() {
+            "piece" => kinds.push(e.body["kind"].as_str().unwrap().to_string()),
+            "end" => break,
+            _ => {}
+        }
+    }
+    let _ = r;
+    let first_audio = kinds.iter().position(|k| k == "audio").expect("audio");
+    let last_text = kinds.iter().rposition(|k| k == "text").expect("text");
+    assert!(first_audio < last_text, "audio starts before the text is over: {kinds:?}");
+    assert!(kinds.iter().filter(|k| *k == "audio").count() > 1, "{kinds:?}");
+}
+
 // Acceptance: a sandboxed test app with only the documented permission gets an answer, a
 // transcription, a spoken sentence and a description through the client library (FR-002,
 // FR-012). "Only the documented permission": it reaches the socket, and the person has

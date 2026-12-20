@@ -67,8 +67,16 @@ bool Manifest::load(const std::string & path, std::string & err) {
     speech_codec_threads = (int) std::clamp<int64_t>(num(j, "speech_codec_threads", -1), -1, 16);
     speech_passes = num(j, "speech_passes", 2) == 3 ? 3 : 2;
     speech_seed = std::clamp<int64_t>(num(j, "speech_seed", -1), -1, 0xfffffffe);
-    speech_first_frames = std::max(1, (int) num(j, "speech_first_frames", 3));
-    speech_chunk_frames = std::max(1, (int) num(j, "speech_chunk_frames", 6));
+    // (manifests that set these to 100000 to send whole sentences only: the start rule does that job now)
+    speech_first_frames = (int) std::clamp<int64_t>(num(j, "speech_first_frames", 3), 1, 12);
+    speech_chunk_frames = (int) std::clamp<int64_t>(num(j, "speech_chunk_frames", 6), 1, 50);
+    speech_mixed = !(j.contains("speech_mixed") && j["speech_mixed"].is_boolean() && !j["speech_mixed"].get<bool>());
+    auto dbl = [&](const char * k, double def, double lo, double hi) -> double {
+        return j.contains(k) && j[k].is_number() ? std::clamp(j[k].get<double>(), lo, hi) : def;
+    };
+    speech_safety = dbl("speech_safety", 1.25, 1.0, 4.0);
+    speech_ms_per_frame = dbl("speech_ms_per_frame", 250, 10, 5000);
+    speech_frames_per_char = dbl("speech_frames_per_char", 1.0, 0.2, 3.0);
     context_tokens = (int) std::max<int64_t>(256, num(j, "context_tokens", 4096));
     max_new_tokens = (int) std::max<int64_t>(1, num(j, "max_new_tokens", 1024));
     max_step_ms = (int) std::max<int64_t>(20, num(j, "max_step_ms", 200));

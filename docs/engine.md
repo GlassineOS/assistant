@@ -144,8 +144,12 @@ Everything but `text_model` is optional.
 | `voices` | `female`, `male` | what `hello` reports (`id`, `language`, `fast`); the `id` is the voice name the model knows; `"*"` as `language` means every language of `languages` |
 | `memory_bytes` | 0 | the memory the loaded model needs: the front's memory rule goes by it |
 | `threads` | online CPUs | threads for computing (decoding and encoding) |
-| `speech_first_frames` | 3 | frames (80 ms) in the first audio piece of a sentence |
-| `speech_chunk_frames` | 6 | frames in each later piece of a sentence |
+| `speech_mixed` | true | `answer` with `speak` is one generation of text and speech (below); `false`: the text first, the speech after it, sentence by sentence |
+| `speech_first_frames` | 3 | the fewest frames (80 ms) a sentence has made before it may start (at most 12) |
+| `speech_chunk_frames` | 6 | frames in each piece of a sentence that has started (at most 50). Before the start rule (below) a manifest set both to 100000 to send whole sentences only; the values are limited to their maximum now |
+| `speech_safety` | 1.25 | margin on the time the rest of a sentence takes to make (1 to 4) |
+| `speech_ms_per_frame` | 250 | what a speech frame costs before the engine has measured it |
+| `speech_frames_per_char` | 1.0 | frames per character of text before the engine has measured it (German about 1.0) |
 | `speech_codec_threads` | -1 | threads of the codec thread that runs beside the backbone (ggml's thread pools spin at their barriers, so two groups of compute threads on the same cores stall each other: several times slower per frame). -1 = the cores the process may use minus `threads`, at most 2; 0 = the codec runs in turn with the backbone. A value above the free cores is lowered to 0 |
 | `speech_passes` | 2 | depthformer passes per audio frame of the speech decoder: 2 (6 + 6 codebooks, the default) or 3 (4 + 4 + 4, the model's own schedule, one more pass per frame, no audible difference in listening tests). Anything but 3 means 2 |
 | `speech_seed` | -1 | seed of the sampling of the audio codes, -1 = random (a fixed one makes the speech repeatable, for tests) |
@@ -204,12 +208,50 @@ there: an encoder file that is missing is a capability that is left out of `hell
 - **Streamed `transcribe`** collects the audio and transcribes it when `last` arrives: there
   are no `partial` pieces yet (the contract allows none).
 - **`speak`** returns the audio of a sentence in consecutive `audio` pieces as it is made
-  (`pcm_s16le`, mono, the voice's rate: 24000 Hz): a first piece of `speech_first_frames` frames
-  (80 ms each) so the speech starts at once, then pieces of `speech_chunk_frames` frames, the
-  rest at the end. The first piece of a sentence carries its `text`, the following ones carry
-  `"text": ""` and `"continued": true`; joined in order the pieces are the sentence's PCM. `answer`
-  with `speak` sends the text first and the sentences after it. `max_seconds` is honoured
-  (`length`).
+  (`pcm_s16le`, mono, the voice's rate: 24000 Hz). The sentence starts when the rest of it is
+  sure to arrive in time (below), then pieces of `speech_chunk_frames` frames follow, the rest at
+  the end. The first piece of a sentence carries its `text`, the following ones carry
+  `"text": ""` and `"continued": true`; joined in order the pieces are the sentence's PCM.
+  `max_seconds` is honoured (`length`).
+- **`answer` with `speak`** is one generation of text and speech (the model's interleaved mode,
+  `<|mixed_start|>`: a block of text, then a block of speech, and so on, through the fork's
+  `mtmd_helper_gen_audio` with `MTMD_HELPER_GEN_AUDIO_OUT_MIXED`; the system prompt asks for
+  "interleaved text and audio" and names voice and language). `text` pieces come as the tokens are
+  written, `audio` pieces in between as the start rule allows; the audio of the answer is one stream, cut
+  into the sentences of the text (below). The `text` of an `audio` piece of a mixed answer is
+  empty (the words are the `text` pieces); the first piece of a sentence has no `continued`.
+  The sequence of such an answer holds speech frames, not its text: the conversation goes on
+  from the turns as text (the next prompt is read again). A model that stops speaking before it
+  stops writing (it happens with the smallest quantizations) has the sentences it did not get to
+  read by the speech pass after the text, as `speak` does. With `speech_mixed` false, or a model
+  whose speech pipeline cannot run on the text context, the answer is written first and read after.
+
+### Speech without gaps
+
+The voice is made slower than it plays (on the tablet one 80 ms frame takes 190 to 230 ms: 0.4
+times real time), so playing a sentence from its first frames runs dry before the end, and a gap
+in a word is worse than a pause between sentences. The engine therefore holds the frames of a
+sentence back and sends them when the rest is sure to be there when the playback needs it
+(`engine/src/playout.hpp`, tested in `engine/test/playout_test.cpp`).
+
+- The playback is modelled as gapless from the first piece: `end` is when everything sent will
+  have played (`max(now, end) + duration` on every piece sent).
+- A sentence that starts at `S = max(now, end)` needs its frame `i` at `S + i * 80 ms`. The
+  frames come one after the other, slower than they play, so the last one is the one at risk. The
+  sentence may start when `now + (total - made) * ms_per_frame * safety <= S + (total - 1) * 80 ms`,
+  with at least `speech_first_frames` made (a sentence the voice has finished always goes).
+  What was sent before and still plays gives the next sentence room (`S` later).
+- `total` is estimated from the text: `frames_per_char * 1.1 * characters`, never less than
+  `made + 6` while the voice has not finished; a sentence of a mixed answer whose end has not
+  been written yet is assumed 40 characters longer. `ms_per_frame` is the measured wall time per
+  frame of the request (text steps and waiting included), blended with the prior until 24 frames
+  are made. Both are recalibrated from what finished (half and half with the earlier value),
+  `frames_per_char` from the whole answer or sentence.
+- In a mixed answer the audio is one stream while the text is in sentences: the audio is cut
+  where the estimate says a sentence ends (`frames_per_char` times its characters, the text is
+  written well ahead of the speech), at the quietest 10 ms within 0.5 s of that point, so a cut
+  that is a little off does not land inside a word. Audio is not sent beyond 0.5 s before the
+  estimated end of a sentence whose text is complete, until it is cut.
 - **Errors** found in the media (a file that is not an image, audio that cannot be decoded) are
   `bad-request` in reply to the first `step`, not to `begin` (`begin` does not compute).
 
@@ -351,8 +393,9 @@ sends `stop`, or the request fails).
   `partial` or by the final `text` (sent once, with `done`, when `last` has been seen).
 - For `speak` with `options.output` `audio`, one `audio` piece per sentence, in order, each
   with the sentence's text in `text`; with `play` one `played` piece per sentence, sent after
-  that sentence has been played. For `answer` with `options.speak`, the `text` pieces come
-  first and the `audio` pieces after them.
+  that sentence has been played. For `answer` with `options.speak`, the `text` and `audio` pieces
+  come interleaved, in the order the engine made them (a mixed answer, "Speech without gaps"); an
+  engine that cannot write and speak at once sends the text first and the audio after it.
 - A piece of a `kind` not in the table below is dropped by the front.
 - `max_step_ms` is a promise: a step that can't finish in it returns with `more` (and fewer or no
   pieces) instead.
@@ -397,7 +440,7 @@ A piece is an object with a `kind`:
 |---|---|---|
 | `text` | `text` | text that continues the result, in the order of the pieces |
 | `partial` | `text` | a provisional transcription of the audio so far; the next `partial` or the final `text` replaces it |
-| `audio` | `format` (`pcm_s16le`), `rate`, `channels`, `data` (base64), `text` (the sentence it says; empty on a continuation), `continued` (optional, `true`: more of the same sentence as the piece before) | audio of a sentence, in order; a sentence may come in several consecutive pieces (a first short one so playback starts early), each a seamless continuation of the PCM before it; sentences are prepared faster than they play when the voice is `fast`. A consumer that plays pieces as they come needs nothing more; one that wants whole sentences joins a piece with `continued` to the one before |
+| `audio` | `format` (`pcm_s16le`), `rate`, `channels`, `data` (base64), `text` (the sentence it says; empty on a continuation), `continued` (optional, `true`: more of the same sentence as the piece before) | audio of a sentence, in order; a sentence may come in several consecutive pieces (a first short one so playback starts early), each a seamless continuation of the PCM before it; sentences are prepared faster than they play when the voice is `fast`. In a mixed answer (`answer` with `speak`) `text` is empty and the pieces are in between the `text` pieces, the sentence's pieces seamless one after the other. A consumer that plays pieces as they come needs nothing more; one that wants whole sentences joins a piece with `continued` to the one before |
 | `played` | `text` | the engine played this sentence through the audio output (`speak` with `options.output` `play`) |
 
 The front numbers the pieces (`index`) and forwards them; it cuts a text piece at `max_chars`.

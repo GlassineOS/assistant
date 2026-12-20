@@ -6,7 +6,7 @@ DESTDIR ?=
 IMAGE ?= glassine-assistant-dev
 
 .PHONY: all check fmt build test install install-stub docker-image docker-check docker-aarch64 \
-        engine engine-smoke engine-test engine-aarch64 docker-engine-test
+        engine engine-smoke engine-unit engine-test engine-aarch64 docker-engine-test
 
 all: build
 
@@ -20,7 +20,7 @@ fmt:
 # apps of a test); no target that installs or releases builds with it.
 TESTFEATURES = --features glassine-assistant-service/test-hooks
 
-check: engine engine-smoke
+check: engine engine-smoke engine-unit
 	$(CARGO) fmt --all --check
 	$(CARGO) clippy --workspace --all-targets --locked $(TESTFEATURES) -- -D warnings
 	$(CARGO) test --workspace --locked $(TESTFEATURES)
@@ -80,6 +80,13 @@ ENGINE_JOBS ?= $(shell nproc)
 engine:
 	cmake -S engine -B engine/build-ci -G Ninja -DCMAKE_BUILD_TYPE=Release -DGGML_NATIVE=OFF -DENGINE_STATIC=ON
 	cmake --build engine/build-ci -j$(ENGINE_JOBS) --target glassine-assistant-engine
+
+# the rule that decides when a sentence of speech starts (engine/src/playout.hpp) and the text helpers
+# of the engine: no model, no cmake
+engine-unit:
+	mkdir -p engine/build-unit
+	$(CXX) -std=c++17 -O1 -Wall -Wextra -Werror -Iengine/src engine/test/playout_test.cpp engine/src/audio.cpp -o engine/build-unit/playout-test
+	engine/build-unit/playout-test
 
 engine-smoke: engine
 	tools/engine-smoke.sh $(ENGINE_BIN)

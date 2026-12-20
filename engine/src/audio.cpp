@@ -87,6 +87,18 @@ std::vector<std::string> split_sentences(const std::string & text) {
     return res;
 }
 
+bool take_sentence(std::string & s, std::string & out) {
+    for (size_t i = 0; i + 1 < s.size(); i++) {
+        if (!ends_sentence(s, i) || i + 1 < 12) { continue; }
+        out = s.substr(0, i + 1);
+        size_t k = i + 1;
+        while (k < s.size() && (s[k] == ' ' || s[k] == '\n' || s[k] == '\t' || s[k] == '\r')) { k++; }
+        s.erase(0, k);
+        return true;
+    }
+    return false;
+}
+
 std::vector<uint8_t> f32_to_s16le(const float * x, size_t n) {
     std::vector<uint8_t> o(n * 2);
     for (size_t i = 0; i < n; i++) {
@@ -96,4 +108,10 @@ std::vector<uint8_t> f32_to_s16le(const float * x, size_t n) {
         o[2 * i + 1] = (uint8_t) ((s >> 8) & 255);
     }
     return o;
+}
+
+size_t utf8_length(const std::string & s) {
+    size_t n = 0;
+    for (unsigned char c : s) { if ((c & 0xC0) != 0x80) { n++; } }
+    return n;
 }

@@ -14,7 +14,7 @@ use std::sync::mpsc;
 pub struct Question {
     pub text: String,
     pub images: Vec<Picked>,
-    /// also have the answer spoken (`options.speak`): the audio comes after the text
+    /// also have the answer spoken (`options.speak`): text and speech come together, in one request
     pub aloud: bool,
 }
 
