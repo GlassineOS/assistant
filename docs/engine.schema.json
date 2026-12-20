@@ -64,7 +64,7 @@
       "properties": {"kind": {"enum": ["text", "partial", "audio", "played"]}},
       "allOf": [
         {"if": {"properties": {"kind": {"enum": ["text", "partial", "played"]}}}, "then": {"required": ["text"], "properties": {"text": {"type": "string"}}}},
-        {"if": {"properties": {"kind": {"const": "audio"}}}, "then": {"required": ["format", "rate", "channels", "data"], "properties": {"format": {"enum": ["pcm_s16le"]}, "rate": {"type": "integer", "minimum": 1}, "channels": {"type": "integer", "minimum": 1}, "data": {"type": "string"}, "text": {"type": "string"}}}}
+        {"if": {"properties": {"kind": {"const": "audio"}}}, "then": {"required": ["format", "rate", "channels", "data"], "properties": {"format": {"enum": ["pcm_s16le"]}, "rate": {"type": "integer", "minimum": 1}, "channels": {"type": "integer", "minimum": 1}, "data": {"type": "string"}, "text": {"type": "string"}, "continued": {"type": "boolean"}}}}
       ]
     },
     "replies": {
