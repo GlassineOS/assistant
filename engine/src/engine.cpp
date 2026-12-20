@@ -320,6 +320,7 @@ struct EngineImpl {
                 codec_threads = 0;
             }
             gen.set_codec_threads(codec_threads);
+            gen.set_passes(mf.speech_passes);
             VLOG("speech codec: %s, %d cores", codec_threads > 0 ? "own thread" : "in turn with the backbone", cores);
             common_params_sampling sp;
             if (mf.speech_seed >= 0) { sp.seed = (uint32_t) mf.speech_seed; }

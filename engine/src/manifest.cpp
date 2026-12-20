@@ -65,6 +65,7 @@ bool Manifest::load(const std::string & path, std::string & err) {
     poll = (int) num(j, "poll", 0);
     threadpool = !(j.contains("threadpool") && j["threadpool"].is_boolean() && !j["threadpool"].get<bool>());
     speech_codec_threads = (int) std::clamp<int64_t>(num(j, "speech_codec_threads", -1), -1, 16);
+    speech_passes = num(j, "speech_passes", 2) == 3 ? 3 : 2;
     speech_seed = std::clamp<int64_t>(num(j, "speech_seed", -1), -1, 0xfffffffe);
     speech_first_frames = std::max(1, (int) num(j, "speech_first_frames", 3));
     speech_chunk_frames = std::max(1, (int) num(j, "speech_chunk_frames", 6));
