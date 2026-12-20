@@ -1353,12 +1353,15 @@ struct EngineImpl {
                     std::string rest = filter_tags(*r, "", true);
                     if (!rest.empty()) { r->reply += rest; pieces.push_back({{"kind", "text"}, {"text", rest}}); note_text(*r, rest, false); }
                 }
+                // the answer ends in text no audio follows, or the model wrote but never spoke: the
+                // sentences without speech are read by the speech pass (text_done may already be set
+                // here, by the end of the text in the loop, so it is not asked)
+                if (r->text_run >= 3 || (r->mix_frames == 0 && !r->reply.empty())) { r->audio_ended = true; }
                 r->text_done = true;
                 note_text(*r, "", true);
                 // when the model stopped speaking before it stopped writing, the sentences it did not
                 // get to are read by the speech pass afterwards (the one the sentence it stopped in
                 // belongs to, unless most of it was said)
-                if (!r->text_done && r->text_run >= 3) { r->audio_ended = true; }  // the answer ends in text no audio follows
                 size_t unsaid_from = r->text_sentences.size();
                 if (r->audio_ended && !r->text_sentences.empty() && r->rate > 0) {
                     const double spf = r->rate / 12.5;
