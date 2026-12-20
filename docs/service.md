@@ -140,11 +140,20 @@ they neither start the engine nor keep it from being released.
 
 | Capability | `input` | `options` | Pieces |
 |---|---|---|---|
-| `answer` | `text`, `images` (list of `{format, data}`), `audio` (`{format, rate, data}`): at least one | `speak` (also answer with speech), `voice` | `text`; with `speak` also `audio` |
+| `answer` | `text`, `images` (list of `{format, data}`), `audio` (`{format, rate, data}`): at least one | `speak` (also answer with speech, see below), `voice` | `text`; with `speak` also `audio`, interleaved with the text |
 | `transform` | `text` | `transformation`: `summarize`, `shorten`, `bullets`, `fix`, `rewrite`, `translate`, `free`; `language` (`translate`: required), `tone` (`rewrite`), `instruction` (`free`: required) | `text` |
 | `transcribe` | `audio`: `{format, rate, data}` recorded, or `{format, rate, stream: true}` and then `request.input` | `language` | `partial`, then `text` |
 | `speak` | `text` | `voice`, `language`, `output`: `audio` (default) or `play` | `audio` (a sentence in one or more pieces), or `played` |
 | `describe` | `image`: `{format, data}` | `task`: `describe` (default) or `read` (the text written in it); `question` | `text` |
+
+**Speech with an answer.** `answer` with `speak` is one request: the `text` pieces and the `audio`
+pieces of the answer come together, in the order the engine made them (a block of text, speech for a
+while, more text, ...), not the text first and the speech after it. An app that plays audio as it
+arrives needs one player and nothing else: the engine sends a sentence's speech only when the rest
+of it is sure to arrive before the playback gets there, so a sentence plays without gaps (between
+sentences a pause is possible, the voice is slower than real time on small hardware). The `text` of
+such `audio` pieces is empty, the words are the `text` pieces; the first piece of a sentence has no
+`continued`. `request.stop` ends both.
 
 The result of `transform` is in the language of the text unless `translate` names one.
 Binary data is **base64** (RFC 4648, with padding, no line breaks) inside the JSON strings, in

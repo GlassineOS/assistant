@@ -226,7 +226,21 @@ fn main() {
                             let ws = if inp["stub_draft"] == true { with_draft(&ws) } else { ws };
                             job.pieces = text_pieces(&ws);
                             if opt["speak"] == true {
-                                job.pieces.push_back(fake_audio(&ws.join(" ")));
+                                // text and speech interleaved, as the real engine writes a mixed answer:
+                                // the speech of every few words follows them (first piece of a
+                                // sentence `text` empty, the rest `continued`)
+                                let texts: Vec<Value> = std::mem::take(&mut job.pieces).into();
+                                for (i, t) in texts.into_iter().enumerate() {
+                                    job.pieces.push_back(t);
+                                    if i % 3 == 2 || i + 1 == ws.len() {
+                                        let mut a = fake_audio("");
+                                        a["text"] = json!("");
+                                        if i >= 3 {
+                                            a["continued"] = json!(true);
+                                        }
+                                        job.pieces.push_back(a);
+                                    }
+                                }
                             }
                         }
                         "transform" => {

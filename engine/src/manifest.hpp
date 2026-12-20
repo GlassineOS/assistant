@@ -18,8 +18,12 @@ struct Manifest {
     std::vector<Voice> voices;
     uint64_t memory_bytes = 0;
     int threads = 0;              // 0 = number of online CPUs
-    int speech_first_frames = 3;  // speech: frames (80 ms each) before the first audio piece of a sentence goes out
-    int speech_chunk_frames = 6;  // speech: frames per later piece of the sentence
+    int speech_first_frames = 3;  // speech: the fewest frames (80 ms each) a sentence has made before it may go out (at most 12)
+    int speech_chunk_frames = 6;  // speech: frames per piece of a sentence that has started (at most 50)
+    bool speech_mixed = true;     // `answer` with `speak`: one generation of text and speech together (false: text, then speech)
+    double speech_safety = 1.25;  // speech: margin on the time the rest of a sentence takes (docs/engine.md, "Speech without gaps")
+    double speech_ms_per_frame = 250;   // speech: what a frame costs before the engine has measured it
+    double speech_frames_per_char = 1.0; // speech: frames per character of text before the engine has measured it
     int speech_codec_threads = -1; // speech: threads of the codec thread that runs beside the backbone; 0 = the codec runs
                                    // in turn with it, -1 = the cores the backbone leaves free (at most 2)
     int speech_passes = 2;         // speech: depthformer passes per audio frame, 2 (6+6 codebooks) or 3 (4+4+4, the model's own)

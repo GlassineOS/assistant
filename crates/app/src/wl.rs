@@ -469,10 +469,8 @@ impl App {
             };
             self.speech_turn = turn;
             self.chat.set_speaking(Some(turn));
-            // the text of an answer is complete when its speech starts
-            if self.job == Job::Answer && self.chat.busy() {
-                self.chat.finish("finished");
-            }
+            // the text of the answer goes on while it is spoken (the engine writes and speaks in
+            // one go): it is complete at its `end`, not when the first speech arrives
         }
         if let Some(p) = &self.player {
             let samples = audio::to_player_samples(pcm, rate, channels, p.rate());

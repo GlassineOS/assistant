@@ -99,6 +99,47 @@ fn an_answer_arrives_as_loading_running_and_text() {
 }
 
 #[test]
+fn a_spoken_answer_asks_once_and_text_and_speech_arrive_interleaved() {
+    let sent = std::sync::Arc::new(Mutex::new(Vec::new()));
+    let s2 = sent.clone();
+    let _g = serve("mixed", move |s, _, turn| {
+        s2.lock().unwrap().push(turn["params"].clone());
+        say(s, json!({"id": turn["id"], "result": {"request": "r1", "priority": "foreground"}}));
+        let audio = |i: u64, cont: bool| json!({"event": "piece", "request": "r1", "index": i, "kind": "audio", "format": "pcm_s16le", "rate": 24000, "channels": 1, "data": b64(&[1, 0, 2, 0]), "text": "", "continued": cont});
+        say(s, json!({"event": "piece", "request": "r1", "index": 0, "kind": "text", "text": "Hello "}));
+        say(s, json!({"event": "piece", "request": "r1", "index": 1, "kind": "text", "text": "world. "}));
+        say(s, audio(2, false));
+        say(s, json!({"event": "piece", "request": "r1", "index": 3, "kind": "text", "text": "More."}));
+        say(s, audio(4, true));
+        say(s, audio(5, false));
+        say(s, json!({"event": "end", "request": "r1", "reason": "finished", "compute_ms": 3}));
+    });
+    let (tx, rx) = channel();
+    let cmd = spawn(move |m| {
+        let _ = tx.send(m);
+    });
+    cmd.send(Cmd::Ask(Question { aloud: true, ..Question::text("Hi") })).unwrap();
+    // the text is not "complete" before the end: the worker only forwards, in the order it came
+    assert_eq!(
+        collect(&rx, true),
+        [
+            "connected",
+            "started r1",
+            "text Hello ",
+            "text world. ",
+            "audio 24000 1 4",
+            "text More.",
+            "audio 24000 1 4",
+            "audio 24000 1 4",
+            "end finished"
+        ]
+    );
+    let p = sent.lock().unwrap();
+    assert_eq!(p.len(), 1, "one request for the answer and its speech");
+    assert_eq!(p[0]["options"]["speak"], true);
+}
+
+#[test]
 fn a_refusal_of_the_service_is_a_failure_with_its_code() {
     let _g = serve("refused", |s, _, turn| {
         say(s, json!({"id": turn["id"], "error": {"code": "not-enough-memory", "message": "engine words"}}));

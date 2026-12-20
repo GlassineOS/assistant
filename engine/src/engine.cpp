@@ -3,6 +3,7 @@
 
 #include "audio.hpp"
 #include "base64.hpp"
+#include "playout.hpp"
 
 #include "chat.h"
 #include "ggml-backend.h"
@@ -32,6 +33,8 @@
 
 using Clock = std::chrono::steady_clock;
 static double ms_since(Clock::time_point t) { return std::chrono::duration<double, std::milli>(Clock::now() - t).count(); }
+// the engine's own clock, for the playback model of the speech (milliseconds since the first call)
+static double now_ms() { static const Clock::time_point t0 = Clock::now(); return ms_since(t0); }
 
 static bool verbose() { static bool v = std::getenv("GLASSINE_ENGINE_VERBOSE") != nullptr; return v; }
 #define VLOG(...) do { if (verbose()) { std::fprintf(stderr, "engine: " __VA_ARGS__); std::fputc('\n', stderr); } } while (0)
@@ -65,7 +68,7 @@ struct Slot {
     bool drop_when_free = false;
 };
 
-enum class St { New, Prefill, Generate, Speak, Finished };
+enum class St { New, Prefill, Generate, Mixed, Speak, Finished };
 
 struct Request {
     std::string id, cap, conv, instruction;
@@ -107,6 +110,28 @@ struct Request {
     std::vector<std::string> sentences;
     size_t next_sentence = 0;
     double seconds_out = 0, max_seconds = 0;
+    playout::Clock clock;             // when what was sent will have played (the speech job and the mixed answer)
+
+    // a mixed answer (text and speech from one generation): the text is out as it is written; the
+    // speech of a sentence is held back until the rest of it is sure to arrive in time (playout.hpp)
+    struct Sentence { double chars; bool complete; std::string text; };
+    bool mixed = false;
+    std::string gen_tail;             // the end of the prompt ("<|im_start|>assistant\n"): the speech pipeline reads it
+    std::vector<float> h_state;       // the hidden state the next audio frame is made from
+    bool text_done = false;           // all of the text is written
+    int text_run = 0;                 // text tokens in a row (the speech ended when the text goes on for more than a block)
+    bool audio_ended = false;         // the model stopped speaking before it stopped writing
+    std::string open_text;            // text after the last complete sentence
+    std::deque<Sentence> text_sentences;  // sentences written whose speech has not been sent
+    std::vector<float> pcm_held;      // audio made and not sent (the current sentence, then what follows it)
+    size_t sent_in_seg = 0;           // samples per channel of the current sentence sent already
+    bool seg_started = false;
+    int mix_frames = 0;               // audio frames made
+    double mix_t0 = 0;                // when the generation began (now_ms)
+    double mix_first_text = -1, mix_first_audio = -1;
+    int rate = 0, channels = 1;
+    double mix_chars = 0;             // characters of text in all
+    std::string mix_trace;            // T per text token, A per audio frame (the verbose log)
 
     ~Request() { if (smpl) { common_sampler_free(smpl); } }
 };
@@ -148,6 +173,9 @@ struct EngineImpl {
     mtmd_context * mc_vision = nullptr, * mc_audio = nullptr, * mc_speech = nullptr;
     common_chat_templates_ptr tmpls;
     mtmd_helper::gen_audio gen;
+    mtmd_helper::gen_audio gen_mix;   // the same pipeline on the text context: answers that speak while they are written
+    llama_token tok_text_end = LLAMA_TOKEN_NULL;
+    playout::Calibration calib;
     common_sampler * tts_smpl = nullptr;
     const llama_vocab * vocab = nullptr;
     int n_slots = 0;
@@ -167,6 +195,7 @@ struct EngineImpl {
     bool job_finished = false;
 
     EngineImpl(Manifest m, bool ok, std::string e) : mf(std::move(m)), have_manifest(ok), manifest_error(std::move(e)) {
+        calib = playout::Calibration(mf.speech_ms_per_frame, mf.speech_frames_per_char);
         if (have_manifest) {
             // an encoder that is not there is a capability that is not offered
             for (std::string * p : {&mf.vision, &mf.audio_in, &mf.speech_out}) {
@@ -263,6 +292,7 @@ struct EngineImpl {
         cp.n_threads = mf.threads;
         cp.n_threads_batch = mf.threads;
         cp.kv_unified = false;
+        cp.embeddings = !mf.speech_out.empty() && mf.speech_mixed;  // the speech of a mixed answer is made from the hidden states of this context
         lctx = llama_init_from_model(model, cp);
         if (!lctx) { return err_reply(id, "out-of-memory", "no context"); }
         // without a pool ggml starts and joins its threads on every graph compute (a token, a frame);
@@ -321,6 +351,18 @@ struct EngineImpl {
             }
             gen.set_codec_threads(codec_threads);
             gen.set_passes(mf.speech_passes);
+            if (mf.speech_mixed) {
+                gen_mix.init(lctx, mc_speech);
+                const std::vector<llama_token> te = common_tokenize(vocab, "<|text_end|>", false, true);
+                if (!gen_mix.valid() || te.size() != 1) {
+                    VLOG("mixed answers: the speech pipeline does not run on the text context, answers speak after the text");
+                    gen_mix.ctx.reset();
+                } else {
+                    tok_text_end = te[0];
+                    gen_mix.set_codec_threads(codec_threads);
+                    gen_mix.set_passes(mf.speech_passes);
+                }
+            }
             VLOG("speech codec: %s, %d cores", codec_threads > 0 ? "own thread" : "in turn with the backbone", cores);
             common_params_sampling sp;
             if (mf.speech_seed >= 0) { sp.seed = (uint32_t) mf.speech_seed; }
@@ -440,7 +482,7 @@ struct EngineImpl {
         if (r.slot >= 0) {
             bool keep = false;
             if (!r.conv.empty()) {
-                if (r.st == St::Generate && !job_was_running) {
+                if ((r.st == St::Generate || r.st == St::Mixed) && !job_was_running) {
                     // every token the app saw is in the sequence: the turn up to there is history
                     Slot & sl = slots[r.slot];
                     common_chat_msg a;
@@ -448,7 +490,7 @@ struct EngineImpl {
                     a.content = r.reply;
                     sl.history.push_back(r.user_msg);
                     sl.history.push_back(a);
-                    sl.kv_text = r.full_prompt + r.reply;
+                    if (r.mixed) { forget_kv(sl, r.slot); } else { sl.kv_text = r.full_prompt + r.reply; }
                     keep = true;
                 } else {
                     dropped.push_back(r.conv);
@@ -532,6 +574,7 @@ struct EngineImpl {
             if (r->cap == "answer") {
                 r->speak = r->options.value("speak", false);
                 if (r->speak && !mc_speech) { return err_reply(id, "unsupported", "speech output"); }
+                r->mixed = r->speak && gen_mix.valid();
             }
         } else if (r->cap == "transform") {
             if (r->text.empty()) { return bad("text"); }
@@ -601,6 +644,14 @@ struct EngineImpl {
         std::string sys, user;
         if (r.cap == "answer") {
             sys = with_bounds(r.instruction, r);
+            if (r.mixed) {
+                // the voice and language of a spoken answer come from the system prompt
+                // (without the first sentence the model answers in one mode only, the voice one without the text)
+                std::string sp = "Respond with interleaved text and audio.";
+                const std::string voice = common_chat_get_speech_system_prompt(tmpls.get(), r.lang, r.voice);
+                if (!voice.empty()) { sp += " " + voice; }
+                sys = sp + (sys.empty() ? "" : "\n" + sys);
+            }
             for (size_t i = 0; i < r.images.size(); i++) { user += marker; }
             if (r.has_audio) { user += marker; }
             if (!r.text.empty()) { user += (user.empty() ? "" : "\n") + r.text; }
@@ -762,6 +813,14 @@ struct EngineImpl {
         std::vector<llama_token> toks;
         size_t n_new = 0;
         auto tokenize = [&]() {
+            if (r->mixed) {
+                // the speech pipeline reads the end of the prompt (the opening of the assistant's turn)
+                // and opens the answer itself, so the model's own switching tokens come out as text and speech
+                static const std::string OPEN = "<|im_start|>assistant";
+                const size_t p = suffix.rfind(OPEN);
+                if (p == std::string::npos || p == 0) { r->mixed = false; r->gen_tail.clear(); }
+                else { r->gen_tail = suffix.substr(p); suffix.resize(p); }
+            }
             if (mc) {
                 mtmd_input_text it = {suffix.c_str(), suffix.size(), first, true};
                 std::vector<const mtmd_bitmap *> bp;
@@ -800,6 +859,26 @@ struct EngineImpl {
             if (decode_tokens(toks, seq, n_past, true) != 0) { throw EngineError{"failed", "the prompt did not run"}; }
         }
         sl.n_past = n_past;
+        if (r->mixed) {
+            mtmd_helper::gen_audio::inp in;
+            in.set_prompt(r->gen_tail);
+            in.set_lang(r->lang);
+            in.data.seq_id = seq;
+            in.data.n_past = n_past;
+            in.data.out_mode = MTMD_HELPER_GEN_AUDIO_OUT_MIXED;
+            in.data.stream = true;
+            in.data.out_type = MTMD_HELPER_GEN_AUDIO_OUTTYPE_PCM;
+            if (mf.speech_seed >= 0) { in.data.seed = (uint32_t) mf.speech_seed; }
+            gen_mix.reset();
+            if (gen_mix.set_input(in.get()) != 0) { throw EngineError{"failed", "the speech input was refused"}; }
+            for (int32_t rc; (rc = gen_mix.step_prompt((int32_t) llama_n_batch(lctx))) != 0;) {
+                if (rc < 0 || r->cancelled) { throw EngineError{"failed", "the prompt did not run"}; }
+            }
+            const float * h = llama_get_embeddings_ith(lctx, -1);
+            if (!h) { throw EngineError{"failed", "no hidden state"}; }
+            r->h_state.assign(h, h + llama_model_n_embd(model));
+            sl.n_past = llama_memory_seq_pos_max(llama_get_memory(lctx), seq) + 1;
+        }
         // the first token is sampled now: the logits belong to this request only until another decodes
         r->pending = common_sampler_sample(r->smpl, lctx, -1);
         common_sampler_accept(r->smpl, r->pending, true);
@@ -856,19 +935,33 @@ struct EngineImpl {
             return t;
         };
         const int ch = std::max(1, info.n_channels);
-        // the sentence's audio goes out in chunks as it is made: a first small one (speech starts
-        // sooner), then larger ones. The chunks are the PCM of the sentence cut in pieces, in order.
+        // the audio of the sentence is held back until the rest of it is sure to arrive before the
+        // playback reaches it (playout.hpp), then goes out in pieces as it is made. The pieces are the PCM
+        // of the sentence cut in pieces, in order.
         std::vector<float> pend;       // decoded samples not published yet
         int32_t rate = 0;
-        bool first_chunk = true;
-        int64_t n_samples = 0;
+        bool started = false, first_chunk = true;
+        int64_t n_samples = 0, made = 0;  // samples per channel sent, made
+        const double gen_t0 = now_ms();
+        const double sentence_chars = (double) utf8_length(sentence);
         auto publish = [&](bool last) {
             const char * data = nullptr;
             size_t len = 0;
             int64_t n = 0;
             if (gen.get_output(&rate, &data, &len, &n) != 0) { throw EngineError{"failed", "no audio came out"}; }
-            if (n > 0) { pend.insert(pend.end(), (const float *) data, (const float *) data + (size_t) n * ch); }
-            const size_t want = (size_t) (first_chunk ? mf.speech_first_frames : mf.speech_chunk_frames) * (size_t) (rate > 0 ? rate / 12.5 : 1920) * ch;
+            if (n > 0) { pend.insert(pend.end(), (const float *) data, (const float *) data + (size_t) n * ch); made += n; }
+            const double spf = rate > 0 ? rate / 12.5 : 1920.0;
+            const double now = now_ms();
+            if (!started) {
+                playout::Sentence ps;
+                ps.chars = sentence_chars;
+                ps.frames_done = (int) ((double) made / spf);
+                ps.finished = last;
+                const double mpf = calib.blended_ms_per_frame(now - gen_t0, ps.frames_done);
+                if (!playout::may_start(ps, now, r->clock.end_ms, mpf, calib.planned_frames_per_char(), mf.speech_safety, mf.speech_first_frames)) { return; }
+                started = true;
+            }
+            const size_t want = (size_t) (mf.speech_chunk_frames * spf) * ch;
             if (pend.empty() || (!last && pend.size() < want)) { return; }
             auto pcm = f32_to_s16le(pend.data(), pend.size());
             json piece = {{"kind", "audio"}, {"format", "pcm_s16le"}, {"rate", rate}, {"channels", ch},
@@ -878,6 +971,7 @@ struct EngineImpl {
             const int64_t ns = (int64_t) pend.size() / ch;
             n_samples += ns;
             r->seconds_out += rate > 0 ? (double) ns / rate : 0;
+            r->clock.sent(now, rate > 0 ? 1000.0 * (double) ns / rate : 0.0);
             pend.clear();
             if (first_ms < 0) { first_ms = ms_since(t0); }
             { std::lock_guard<std::mutex> g(mu); r->job_pieces.push_back(std::move(piece)); cv.notify_all(); }
@@ -898,9 +992,161 @@ struct EngineImpl {
         }
         if (gen.flush() != 0) { throw EngineError{"failed", "speech generation failed"}; }
         publish(true);
+        calib.note_rate(now_ms() - gen_t0, frames);
+        if (frames < max_new) { calib.note_sentence(sentence_chars, frames); }
         r->job_stop_speech = frames >= max_new && r->max_seconds > 0;
         VLOG("%s speech: %d frames, %.1f s of audio in %.0f ms (prompt %.0f ms, first audio at %.0f ms, %.0f ms per frame)", r->id.c_str(), frames,
              rate > 0 ? (double) n_samples / rate : 0.0, ms_since(t0), prompt_ms, first_ms, frames > 0 ? (ms_since(t0) - prompt_ms) / frames : 0.0);
+    }
+
+    // ---- the text of an answer ------------------------------------------------------------
+
+    // One token of text into the answer: the tags are filtered, the bound on the characters applied,
+    // the piece appended to pieces. `added` is what it added; done is set when the bound is reached.
+    void text_token(Request & r, llama_token t, json & pieces, std::string & added, bool & done, std::string & reason) {
+        r.held += common_token_to_piece(vocab, t, false);
+        const size_t k = utf8_complete_prefix(r.held);
+        if (k == 0) { return; }
+        std::string out = filter_tags(r, r.held.substr(0, k), false);
+        r.held.erase(0, k);
+        if (r.max_chars > 0) {
+            // count characters, cut at the bound
+            size_t room = r.max_chars - std::min(r.max_chars, r.chars_out), cnt = 0, pos = 0;
+            while (pos < out.size() && cnt < room) {
+                pos += std::min<size_t>(out.size() - pos, (out[pos] & 0x80) == 0 ? 1 : (out[pos] & 0xE0) == 0xC0 ? 2 : (out[pos] & 0xF0) == 0xE0 ? 3 : 4);
+                cnt++;
+            }
+            if (pos < out.size()) { out.resize(pos); done = true; reason = "length"; }
+            r.chars_out += cnt;
+        } else {
+            for (unsigned char ch : out) { if ((ch & 0xC0) != 0x80) { r.chars_out++; } }
+        }
+        if (!out.empty()) {
+            r.reply += out;
+            pieces.push_back({{"kind", "text"}, {"text", out}});
+            added += out;
+        }
+    }
+
+    // ---- the speech of a mixed answer -----------------------------------------------------
+
+    // the text gives the sentences whose speech the audio will be cut into
+    void note_text(Request & r, const std::string & added, bool final_) {
+        r.mix_chars += (double) utf8_length(added);
+        r.open_text += added;
+        std::string sentence;
+        while (take_sentence(r.open_text, sentence)) { r.text_sentences.push_back({(double) utf8_length(sentence), true, sentence}); }
+        if (final_ && !r.open_text.empty()) {
+            const size_t n = utf8_length(r.open_text);
+            if (n > 0) { r.text_sentences.push_back({(double) n, true, r.open_text}); }
+            r.open_text.clear();
+        }
+    }
+
+    // the sample (per channel, from the start of held) with the least sound within [from, to): where a
+    // sentence is cut when the estimate of its length is a little off
+    static size_t quietest(const std::vector<float> & x, size_t ch, size_t from, size_t to, size_t win) {
+        const size_t n = x.size() / ch;
+        to = std::min(to, n);
+        if (from >= to || win == 0) { return std::min(from, n); }
+        size_t best = from, step = std::max<size_t>(1, win / 2);
+        double best_e = -1;
+        for (size_t i = from; i + win <= to + win / 2 && i < n; i += step) {
+            double e = 0;
+            const size_t end = std::min(n, i + win);
+            for (size_t j = i; j < end; j++) { for (size_t c = 0; c < ch; c++) { const double v = x[j * ch + c]; e += v * v; } }
+            e /= (double) (end - i);
+            if (best_e < 0 || e < best_e) { best_e = e; best = i + (end - i) / 2; }
+        }
+        return std::min(best, n);
+    }
+
+    void send_held(Request & r, size_t samples, json & pieces, double now) {
+        if (samples == 0) { return; }
+        const size_t ch = (size_t) r.channels;
+        auto pcm = f32_to_s16le(r.pcm_held.data(), samples * ch);
+        json piece = {{"kind", "audio"}, {"format", "pcm_s16le"}, {"rate", r.rate}, {"channels", r.channels},
+                      {"data", b64_encode(pcm.data(), pcm.size())}, {"text", ""}};
+        if (r.sent_in_seg > 0) { piece["continued"] = true; }
+        pieces.push_back(std::move(piece));
+        r.pcm_held.erase(r.pcm_held.begin(), r.pcm_held.begin() + (std::ptrdiff_t) (samples * ch));
+        r.sent_in_seg += samples;
+        r.seconds_out += r.rate > 0 ? (double) samples / r.rate : 0;
+        r.clock.sent(now, r.rate > 0 ? 1000.0 * (double) samples / r.rate : 0.0);
+        if (r.mix_first_audio < 0) { r.mix_first_audio = now - r.mix_t0; }
+    }
+
+    // Sends what the rule allows of the audio made so far. The audio of the answer is one stream; it is
+    // cut into the sentences of the text (the estimated frames per character say where, the quietest
+    // moment close to it is taken), and a sentence starts when the rest of it is sure to arrive before the
+    // playback reaches it (playout::may_start). final_: the generation is over, everything goes.
+    void pump_audio(Request & r, json & pieces, bool final_) {
+        if (r.rate <= 0) { return; }
+        const size_t ch = (size_t) r.channels;
+        const double spf = r.rate / 12.5;           // samples per frame
+        const size_t look = (size_t) (6 * spf);     // the cut may be this far from the estimate
+        const size_t chunk = (size_t) (mf.speech_chunk_frames * spf);
+        for (;;) {
+            const double now = now_ms();
+            const size_t made = r.sent_in_seg + r.pcm_held.size() / ch;
+            const bool have = !r.text_sentences.empty();
+            const double chars = have ? r.text_sentences.front().chars : (double) utf8_length(r.open_text);
+            const size_t quota = have ? (size_t) (calib.frames_per_char * chars * spf) : 0;
+            bool cut = final_;
+            size_t cut_at = made;
+            if (!final_ && have && made >= quota + look) {
+                cut = true;
+                const size_t lo = std::max(r.sent_in_seg, quota > look ? quota - look : 0);
+                const size_t at = quietest(r.pcm_held, ch, lo - r.sent_in_seg, std::min(made, quota + look) - r.sent_in_seg, (size_t) (0.01 * r.rate));
+                cut_at = r.sent_in_seg + at;
+            }
+            if (!r.seg_started) {
+                playout::Sentence ps;
+                ps.chars = chars;
+                ps.text_complete = have || r.text_done;
+                ps.frames_done = (int) ((double) made / spf);
+                ps.finished = cut;
+                const double mpf = calib.blended_ms_per_frame(now - r.mix_t0, r.mix_frames);
+                if (!playout::may_start(ps, now, r.clock.end_ms, mpf, calib.planned_frames_per_char(), mf.speech_safety, mf.speech_first_frames)) { return; }
+                r.seg_started = true;
+            }
+            size_t limit = r.pcm_held.size() / ch;
+            if (cut) {
+                limit = cut_at > r.sent_in_seg ? std::min(limit, cut_at - r.sent_in_seg) : 0;
+            } else {
+                // up to the cut the sentence is sent as it is made, but not into where the cut will be
+                if (have) {
+                    const size_t end = quota > look ? quota - look : 0;
+                    limit = std::min(limit, end > r.sent_in_seg ? end - r.sent_in_seg : 0);
+                }
+                if (limit < chunk) { return; }
+            }
+            send_held(r, limit, pieces, now);
+            if (!cut) { return; }
+            // the sentence is over; what is held belongs to the next one
+            if (have) { r.text_sentences.pop_front(); }
+            r.sent_in_seg = 0;
+            r.seg_started = false;
+            if (final_) { r.pcm_held.clear(); return; }
+        }
+    }
+
+    // reads the audio the pipeline has made since the last call
+    void collect_audio(Request & r) {
+        int32_t rate = 0;
+        const char * data = nullptr;
+        size_t len = 0;
+        int64_t n = 0;
+        if (gen_mix.get_output(&rate, &data, &len, &n) != 0 || n <= 0) { return; }
+        r.rate = rate;
+        r.pcm_held.insert(r.pcm_held.end(), (const float *) data, (const float *) data + (size_t) n * (size_t) r.channels);
+    }
+
+    // the sequence of a mixed answer holds speech frames, not the text: the next turn starts from the turns as text
+    void forget_kv(Slot & sl, int s) {
+        llama_memory_seq_rm(llama_get_memory(lctx), s, -1, -1);
+        sl.kv_text.clear();
+        sl.n_past = 0;
     }
 
     // ---- step ---------------------------------------------------------------------------
@@ -921,7 +1167,7 @@ struct EngineImpl {
                 a.content = r->reply;
                 sl.history.push_back(r->user_msg);
                 sl.history.push_back(a);
-                sl.kv_text = r->full_prompt + r->reply;
+                if (r->mixed) { forget_kv(sl, r->slot); } else { sl.kv_text = r->full_prompt + r->reply; }
                 release_slot(*r, true);
             } else {
                 release_slot(*r, false);
@@ -986,7 +1232,15 @@ struct EngineImpl {
             }
             if (r->st == St::Prefill) {
                 // the job ended without an error (checked above)
-                r->st = St::Generate;
+                if (r->mixed) {
+                    const auto info = mtmd_gen_audio_get_info(mc_speech);
+                    r->channels = std::max(1, info.n_channels);
+                    r->rate = info.sample_rate;
+                    r->mix_t0 = now_ms();
+                    r->st = St::Mixed;
+                } else {
+                    r->st = St::Generate;
+                }
                 continue;
             }
             if (r->st == St::Generate) {
@@ -1000,29 +1254,8 @@ struct EngineImpl {
                     llama_token t = r->pending;
                     if (llama_vocab_is_eog(vocab, t)) { done = true; break; }
                     if (r->n_gen >= mf.max_new_tokens || sl.n_past + 1 >= mf.context_tokens) { done = true; reason = "length"; break; }
-                    r->held += common_token_to_piece(vocab, t, false);
-                    size_t k = utf8_complete_prefix(r->held);
-                    if (k > 0) {
-                        std::string out = filter_tags(*r, r->held.substr(0, k), false);
-                        r->held.erase(0, k);
-                        if (r->max_chars > 0) {
-                            // count characters, cut at the bound
-                            size_t room = r->max_chars - std::min(r->max_chars, r->chars_out), cnt = 0, pos = 0;
-                            while (pos < out.size() && cnt < room) {
-                                pos += std::min<size_t>(out.size() - pos, (out[pos] & 0x80) == 0 ? 1 : (out[pos] & 0xE0) == 0xC0 ? 2 : (out[pos] & 0xF0) == 0xE0 ? 3 : 4);
-                                cnt++;
-                            }
-                            if (pos < out.size()) { out.resize(pos); done = true; reason = "length"; }
-                            r->chars_out += cnt;
-                        } else {
-                            for (unsigned char ch : out) { if ((ch & 0xC0) != 0x80) { r->chars_out++; } }
-                        }
-                        if (!out.empty()) {
-                            r->reply += out;
-                            pieces.push_back({{"kind", "text"}, {"text", out}});
-                        }
-                        if (done) { break; }
-                    }
+                    { std::string added; text_token(*r, t, pieces, added, done, reason); }
+                    if (done) { break; }
                     // the token is in the sequence before the next one is sampled
                     common_batch b(lctx);
                     b.add(t, sl.n_past, r->slot, true);
@@ -1049,6 +1282,106 @@ struct EngineImpl {
                     r->sentences = split_sentences(r->reply);
                     r->st = St::Speak;
                     if (!r->conv.empty()) { /* the turn is complete in the sequence */ }
+                    return step_reply(id, pieces, "more");
+                }
+                json out = step_reply(id, pieces, "done", reason.c_str());
+                finish(r);
+                return out;
+            }
+            if (r->st == St::Mixed) {
+                // text and speech from one generation: the model writes a block of text, then speaks
+                // for a while, and so on; the text goes out at once, the audio as the rule allows
+                auto tg = Clock::now();
+                Slot & sl = slots[r->slot];
+                bool done = false;
+                std::string reason = "finished";
+                const int n_embd = llama_model_n_embd(model);
+                while (true) {
+                    const bool is_text = gen_mix.next_is_text();
+                    llama_token sampled = LLAMA_TOKEN_NULL;
+                    if (is_text) {
+                        sampled = r->pending;
+                        if (llama_vocab_is_eog(vocab, sampled)) { done = true; break; }
+                        if (r->n_gen >= mf.max_new_tokens) { done = true; reason = "length"; break; }
+                        std::string added;
+                        text_token(*r, sampled, pieces, added, done, reason);
+                        if (!added.empty()) {
+                            if (r->mix_first_text < 0) { r->mix_first_text = now_ms() - r->mix_t0; }
+                            note_text(*r, added, false);
+                        }
+                        if (done) { break; }
+                        if (sampled == tok_text_end) {
+                            // the text is all written: the rest of the answer is speech
+                            r->text_done = true;
+                            std::string rest = filter_tags(*r, "", true);
+                            if (!rest.empty()) { r->reply += rest; pieces.push_back({{"kind", "text"}, {"text", rest}}); }
+                            note_text(*r, rest, true);
+                        }
+                        r->n_gen++;
+                    } else if (r->max_seconds > 0 && (double) r->mix_frames / 12.5 >= r->max_seconds) {
+                        done = true;
+                        reason = "length";
+                        break;
+                    }
+                    if (verbose()) { r->mix_trace += is_text ? 'T' : 'A'; }
+                    r->text_run = is_text ? r->text_run + 1 : 0;
+                    if (r->text_run > 13 && !r->text_done) { r->audio_ended = true; }
+                    const float * hn = nullptr;
+                    bool stop = false;
+                    if (gen_mix.step_gen(sampled, r->h_state.data(), &hn, &stop) != 0) {
+                        r->gen_ms += ms_since(tg);
+                        return fail(id, r, {"failed", "generation failed"});
+                    }
+                    if (stop) { done = true; break; }
+                    if (hn) { r->h_state.assign(hn, hn + n_embd); }
+                    if (!is_text) { r->mix_frames++; }
+                    collect_audio(*r);
+                    if (gen_mix.next_is_text()) {
+                        r->pending = common_sampler_sample(r->smpl, lctx, -1);
+                        common_sampler_accept(r->smpl, r->pending, true);
+                    }
+                    pump_audio(*r, pieces, false);
+                    if (llama_memory_seq_pos_max(llama_get_memory(lctx), r->slot) + 2 >= mf.context_tokens) { done = true; reason = "length"; break; }
+                    if (ms_since(t0) >= budget) { break; }
+                }
+                r->gen_ms += ms_since(tg);
+                if (!done) { return step_reply(id, pieces, "more"); }
+                // the end: the codec's tail, then everything that is held goes
+                gen_mix.flush();
+                collect_audio(*r);
+                if (!r->tagbuf.empty() && reason != "length") {
+                    std::string rest = filter_tags(*r, "", true);
+                    if (!rest.empty()) { r->reply += rest; pieces.push_back({{"kind", "text"}, {"text", rest}}); note_text(*r, rest, false); }
+                }
+                r->text_done = true;
+                note_text(*r, "", true);
+                // when the model stopped speaking before it stopped writing, the sentences it did not
+                // get to are read by the speech pass afterwards (the one the sentence it stopped in
+                // belongs to, unless most of it was said)
+                if (!r->text_done && r->text_run >= 3) { r->audio_ended = true; }  // the answer ends in text no audio follows
+                size_t unsaid_from = r->text_sentences.size();
+                if (r->audio_ended && !r->text_sentences.empty() && r->rate > 0) {
+                    const double spf = r->rate / 12.5;
+                    const double made = (double) (r->sent_in_seg + r->pcm_held.size() / (size_t) r->channels) / spf;
+                    const double quota = calib.frames_per_char * r->text_sentences.front().chars;
+                    unsaid_from = made < 0.75 * quota ? 0 : 1;
+                }
+                std::vector<std::string> unsaid;
+                for (size_t i = unsaid_from; i < r->text_sentences.size(); i++) { unsaid.push_back(r->text_sentences[i].text); }
+                pump_audio(*r, pieces, true);
+                const double total_ms = now_ms() - r->mix_t0;
+                calib.note_rate(total_ms, r->mix_frames);
+                if (reason != "length" && !r->audio_ended) { calib.note_sentence(r->mix_chars, r->mix_frames); }
+                VLOG("%s mixed: %d tokens, %d frames (%.1f s of audio) in %.0f ms, first text at %.0f ms, first audio at %.0f ms, %.0f ms per frame, %.2f frames per char",
+                     r->id.c_str(), r->n_gen, r->mix_frames, r->mix_frames / 12.5, total_ms, r->mix_first_text, r->mix_first_audio,
+                     r->mix_frames > 0 ? total_ms / r->mix_frames : 0.0, r->mix_chars > 0 ? r->mix_frames / r->mix_chars : 0.0);
+                VLOG("%s mixed trace: %s", r->id.c_str(), r->mix_trace.c_str());
+                (void) sl;
+                if (!unsaid.empty() && reason != "length") {
+                    VLOG("%s mixed: the model stopped speaking, %zu sentences are read afterwards", r->id.c_str(), unsaid.size());
+                    r->sentences = std::move(unsaid);
+                    r->next_sentence = 0;
+                    r->st = St::Speak;
                     return step_reply(id, pieces, "more");
                 }
                 json out = step_reply(id, pieces, "done", reason.c_str());
