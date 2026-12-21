@@ -160,6 +160,9 @@ every row. Times per frame, in ms:
 
 ## Open
 
+- **Next for the training data:** a clean image set (charts and documents we render
+  ourselves, questions answered by the original) to replace ChartQA and OCRBench-v2 (§8).
+  No new retraining run until the alternatives to the current method are discussed.
 - 2-bit kernels that reuse a weight read for several tokens, then drafting again.
 - Higher CPU clocks (kernel), then measure text and speech again.
 - The attention and output layers at fewer bits (24 % and 27.5 % of the bytes read per
