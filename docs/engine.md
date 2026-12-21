@@ -127,6 +127,15 @@ file: the service passes nothing to the engine, so a non-default path goes into
 `engine_command` as `--manifest`). `--threads N` overrides the manifest's `threads`;
 `--verbose` (or `GLASSINE_ENGINE_VERBOSE=1`) writes timings (numbers, never content) to stderr.
 
+**Builds.** The default is one static program (`make engine`, the tablet's `engine-aarch64`).
+A distribution package builds it with `-DENGINE_SHARED=ON`: libllama, libmtmd and ggml are shared
+libraries installed beside the engine (its rpath is `$ORIGIN`, so the engine and its libraries
+go in one directory, `/usr/libexec/glassine-assistant`). On x86_64 it adds `-DENGINE_BACKEND_DL=ON`:
+the CPU backend is built once per instruction set (`libggml-cpu-*.so`, ggml's
+`GGML_CPU_ALL_VARIANTS`) and the engine loads the best one for the processor at the first `load`,
+so one build runs on any x86_64 and uses AVX2 and FMA (or AVX-512, AMX) where they exist. It
+writes the chosen features on stderr (`engine: CPU backend features: …`).
+
 ### The manifest fields
 
 File names are relative to the directory of the manifest (an absolute path is used as is).

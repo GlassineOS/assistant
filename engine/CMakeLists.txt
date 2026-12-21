@@ -11,7 +11,31 @@ if(NOT CMAKE_BUILD_TYPE)
 endif()
 
 # the engine never uses the network, no server, no tools, no UI
-set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
+# ENGINE_SHARED=ON builds libllama, libmtmd and ggml as shared libraries (a distribution package
+# installs them beside the engine, which finds them by its rpath); with ENGINE_BACKEND_DL=ON
+# (needs ENGINE_SHARED) the CPU backend is built once per instruction set (GGML_CPU_ALL_VARIANTS)
+# as libggml-cpu-*.so beside the engine and the engine loads the best one for the processor it
+# runs on at start. Default: static libraries in one program.
+option(ENGINE_SHARED "build the libraries shared" OFF)
+option(ENGINE_BACKEND_DL "one CPU backend per instruction set, picked at run time (needs ENGINE_SHARED)" OFF)
+if(ENGINE_BACKEND_DL AND NOT ENGINE_SHARED)
+  message(FATAL_ERROR "ENGINE_BACKEND_DL needs ENGINE_SHARED")
+endif()
+if(ENGINE_SHARED)
+  set(BUILD_SHARED_LIBS ON CACHE BOOL "" FORCE)
+else()
+  set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
+endif()
+if(ENGINE_SHARED)
+  # the libraries are installed beside the engine: every program and library finds the others there
+  set(CMAKE_BUILD_WITH_INSTALL_RPATH ON)
+  set(CMAKE_INSTALL_RPATH "$ORIGIN")
+endif()
+if(ENGINE_BACKEND_DL)
+  set(GGML_BACKEND_DL ON CACHE BOOL "" FORCE)
+  set(GGML_CPU_ALL_VARIANTS ON CACHE BOOL "" FORCE)
+  set(GGML_NATIVE OFF CACHE BOOL "" FORCE)
+endif()
 set(LLAMA_BUILD_COMMON ON CACHE BOOL "" FORCE)
 set(LLAMA_BUILD_TOOLS OFF CACHE BOOL "" FORCE)
 set(LLAMA_BUILD_MTMD ON CACHE BOOL "" FORCE)
@@ -38,6 +62,9 @@ add_executable(glassine-assistant-engine
 target_include_directories(glassine-assistant-engine PRIVATE src
   llama.cpp/vendor llama.cpp/common llama.cpp/include llama.cpp/tools/mtmd)
 target_link_libraries(glassine-assistant-engine PRIVATE llama-common mtmd llama Threads::Threads)
+if(ENGINE_BACKEND_DL)
+  target_compile_definitions(glassine-assistant-engine PRIVATE ENGINE_BACKEND_DL=1)
+endif()
 if(ENGINE_STATIC)
   target_link_options(glassine-assistant-engine PRIVATE -static -s)
 endif()

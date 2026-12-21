@@ -31,6 +31,53 @@
 #include <sched.h>
 #include <unistd.h>
 
+namespace {
+// ggml's thread pool belongs to the CPU backend; when the backend is loaded at run time
+// (ENGINE_BACKEND_DL) its functions are found through the backend's registry, not linked.
+ggml_threadpool_t cpu_pool_new(ggml_threadpool_params * p) {
+#ifdef ENGINE_BACKEND_DL
+    ggml_backend_reg_t reg = ggml_backend_reg_by_name("CPU");
+    auto * fn = reg ? (ggml_threadpool_t (*)(ggml_threadpool_params *)) ggml_backend_reg_get_proc_address(reg, "ggml_threadpool_new") : nullptr;
+    return fn ? fn(p) : nullptr;
+#else
+    return ggml_threadpool_new(p);
+#endif
+}
+void cpu_pool_free(ggml_threadpool_t t) {
+#ifdef ENGINE_BACKEND_DL
+    ggml_backend_reg_t reg = ggml_backend_reg_by_name("CPU");
+    auto * fn = reg ? (void (*)(ggml_threadpool_t)) ggml_backend_reg_get_proc_address(reg, "ggml_threadpool_free") : nullptr;
+    if (fn) { fn(t); }
+#else
+    ggml_threadpool_free(t);
+#endif
+}
+#ifdef ENGINE_BACKEND_DL
+// which CPU backend was picked, on stderr (the instruction sets it was built for and the processor has)
+void log_cpu_features() {
+    ggml_backend_reg_t reg = ggml_backend_reg_by_name("CPU");
+    if (!reg) { fprintf(stderr, "engine: no CPU backend was loaded\n"); return; }
+    auto * fn = (ggml_backend_feature * (*)(ggml_backend_reg_t)) ggml_backend_reg_get_proc_address(reg, "ggml_backend_get_features");
+    if (!fn) { return; }
+    std::string f;
+    for (ggml_backend_feature * x = fn(reg); x && x->name; x++) {
+        if (std::string(x->value) == "1") { f += std::string(" ") + x->name; }
+    }
+    fprintf(stderr, "engine: CPU backend features:%s\n", f.c_str());
+}
+// the directory of the running program (where the backends are installed)
+std::string engine_dir() {
+    char b[4096];
+    ssize_t n = readlink("/proc/self/exe", b, sizeof b - 1);
+    if (n <= 0) { return "."; }
+    std::string s(b, (size_t) n);
+    size_t k = s.rfind('/');
+    return k == std::string::npos ? "." : s.substr(0, k);
+}
+#endif
+}  // namespace
+
+
 using Clock = std::chrono::steady_clock;
 static double ms_since(Clock::time_point t) { return std::chrono::duration<double, std::milli>(Clock::now() - t).count(); }
 // the engine's own clock, for the playback model of the speech (milliseconds since the first call)
@@ -216,7 +263,7 @@ struct EngineImpl {
         if (mc_speech) { mtmd_free(mc_speech); }
         if (lctx_tts) { llama_free(lctx_tts); }
         if (lctx) { llama_free(lctx); }
-        if (pool) { ggml_threadpool_free(pool); }
+        if (pool) { cpu_pool_free(pool); }
         if (model) { llama_model_free(model); }
     }
 
@@ -277,6 +324,11 @@ struct EngineImpl {
         auto t0 = Clock::now();
         llama_log_set(llama_log, nullptr);
         mtmd_helper_log_set(llama_log, nullptr);
+#ifdef ENGINE_BACKEND_DL
+        // the CPU backend of the best instruction set: the libggml-cpu-*.so beside the engine
+        ggml_backend_load_all_from_path(engine_dir().c_str());
+        log_cpu_features();
+#endif
         llama_backend_init();
 
         llama_model_params mp = llama_model_default_params();
@@ -302,7 +354,7 @@ struct EngineImpl {
         if (mf.threadpool) {
             ggml_threadpool_params tpp = ggml_threadpool_params_default(mf.threads);
             tpp.poll = mf.poll;
-            pool = ggml_threadpool_new(&tpp);
+            pool = cpu_pool_new(&tpp);
             if (pool) { llama_attach_threadpool(lctx, pool, nullptr); }
         }
         llama_set_abort_callback(lctx, [](void * p) { return ((std::atomic<bool> *) p)->load(); }, &abort_flag);
