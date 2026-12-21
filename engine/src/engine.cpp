@@ -121,6 +121,8 @@ struct Request {
     bool text_done = false;           // all of the text is written
     int text_run = 0;                 // text tokens in a row (the speech ended when the text goes on for more than a block)
     bool audio_ended = false;         // the model stopped speaking before it stopped writing
+    bool runaway = false;             // the model did not end its speech (stopped by the engine)
+    int frames_at_text = 0;           // speech frames made when the last text token came
     std::string open_text;            // text after the last complete sentence
     std::deque<Sentence> text_sentences;  // sentences written whose speech has not been sent
     std::vector<float> pcm_held;      // audio made and not sent (the current sentence, then what follows it)
@@ -1030,6 +1032,15 @@ struct EngineImpl {
 
     // ---- the speech of a mixed answer -----------------------------------------------------
 
+    // Speech that does not end: far more frames than the text can take (three times the planned rate, plus
+    // 2 s), or 12 s of speech with no text in between while the text is still being written. A runaway is
+    // stopped; what was said stays.
+    bool speech_runaway(const Request & r) const {
+        const double fpc = std::max(calib.frames_per_char, mf.speech_frames_per_char);
+        if (r.text_done) { return r.mix_frames > 3.0 * fpc * r.mix_chars + 25; }
+        return r.mix_frames - r.frames_at_text > 150;
+    }
+
     // the text gives the sentences whose speech the audio will be cut into
     void note_text(Request & r, const std::string & added, bool final_) {
         r.mix_chars += (double) utf8_length(added);
@@ -1322,6 +1333,12 @@ struct EngineImpl {
                         done = true;
                         reason = "length";
                         break;
+                    } else if (speech_runaway(*r)) {
+                        // a model that does not end its speech: what is said is kept, the rest is not made
+                        VLOG("%s mixed: the speech does not end (%d frames for %.0f characters), stopped", r->id.c_str(), r->mix_frames, r->mix_chars);
+                        r->runaway = true;
+                        done = true;
+                        break;
                     }
                     if (verbose()) { r->mix_trace += is_text ? 'T' : 'A'; }
                     r->text_run = is_text ? r->text_run + 1 : 0;
@@ -1334,7 +1351,7 @@ struct EngineImpl {
                     }
                     if (stop) { done = true; break; }
                     if (hn) { r->h_state.assign(hn, hn + n_embd); }
-                    if (!is_text) { r->mix_frames++; }
+                    if (!is_text) { r->mix_frames++; } else { r->frames_at_text = r->mix_frames; }
                     collect_audio(*r);
                     if (gen_mix.next_is_text()) {
                         r->pending = common_sampler_sample(r->smpl, lctx, -1);
@@ -1374,7 +1391,7 @@ struct EngineImpl {
                 pump_audio(*r, pieces, true);
                 const double total_ms = now_ms() - r->mix_t0;
                 calib.note_rate(total_ms, r->mix_frames);
-                if (reason != "length" && !r->audio_ended) { calib.note_sentence(r->mix_chars, r->mix_frames); }
+                if (reason != "length" && !r->audio_ended && !r->runaway) { calib.note_sentence(r->mix_chars, r->mix_frames); }
                 VLOG("%s mixed: %d tokens, %d frames (%.1f s of audio) in %.0f ms, first text at %.0f ms, first audio at %.0f ms, %.0f ms per frame, %.2f frames per char",
                      r->id.c_str(), r->n_gen, r->mix_frames, r->mix_frames / 12.5, total_ms, r->mix_first_text, r->mix_first_audio,
                      r->mix_frames > 0 ? total_ms / r->mix_frames : 0.0, r->mix_chars > 0 ? r->mix_frames / r->mix_chars : 0.0);
