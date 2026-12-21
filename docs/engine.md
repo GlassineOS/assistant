@@ -205,6 +205,18 @@ there: an encoder file that is missing is a capability that is left out of `hell
   runs to its end.
   On slow hardware a single token can take longer than `max_step_ms`: the manifest's value has
   to be at least that.
+- **Drafting for `fix` and `rewrite`.** The text of these two transformations is mostly the input
+  text again, so the engine looks the last three tokens up in the request's own tokens (the prompt
+  with the input, then what it has written) and, when they occur before, takes the up to three
+  tokens that followed them as a draft. The draft is checked in the same decoding step as the token
+  before it, with the sampler of the request token by token, so the text is the one the engine
+  would write without drafting (same sampling settings and seed, same text); a token that differs
+  ends the check, and the rest of the draft is cut from the sequence again. Checking several tokens
+  costs about 1.4 to 2.2 times one on an SDM636 class CPU, so drafting pays only where the
+  drafts are nearly always right: corrections are about a fifth faster, summaries and free
+  answers are not (equal or slower), and the other capabilities and transformations, speech and
+  prompts with media do not draft. `GLASSINE_ENGINE_NO_DRAFT=1` in the engine's environment turns it off
+  (no rebuild); `GLASSINE_ENGINE_VERBOSE` logs the tokens drafted and accepted per request.
 - **Streamed `transcribe`** collects the audio and transcribes it when `last` arrives: there
   are no `partial` pieces yet (the contract allows none).
 - **`speak`** returns the audio of a sentence in consecutive `audio` pieces as it is made

@@ -6,7 +6,7 @@ DESTDIR ?=
 IMAGE ?= glassine-assistant-dev
 
 .PHONY: all check fmt build test install install-stub docker-image docker-check docker-aarch64 \
-        engine engine-smoke engine-unit engine-test engine-aarch64 docker-engine-test
+        engine engine-smoke engine-unit engine-test engine-aarch64 docker-engine-test engine-draft-test
 
 all: build
 
@@ -99,6 +99,15 @@ else
 	cmake --build engine/build-x86 -j$(ENGINE_JOBS) --target glassine-assistant-engine
 	GLASSINE_ENGINE="$(CURDIR)/$(ENGINE_NATIVE_BIN) --manifest $(GLASSINE_TEST_MODEL_DIR)/model.json" \
 	  $(CARGO) test -p glassine-assistant-service --test service --locked $(TESTFEATURES) -- the_stub_keeps_the_engine_contract --nocapture
+endif
+
+# drafting (fix, rewrite) must give the text of the engine without it: needs the same model directory
+engine-draft-test:
+ifeq ($(GLASSINE_TEST_MODEL_DIR),)
+	@echo "engine-draft-test: GLASSINE_TEST_MODEL_DIR is not set, skipped (no model in CI)"
+else
+	tools/engine-build.sh x86
+	tools/engine-draft-test.py engine/build-x86/glassine-assistant-engine $(GLASSINE_TEST_MODEL_DIR)
 endif
 
 # the same in the dev image; the model directory and what its symlinks point to (GLASSINE_TEST_MOUNTS) are mounted read-only
