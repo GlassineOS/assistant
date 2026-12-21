@@ -154,8 +154,13 @@ impl Chat {
 }
 
 /// The length of the part of `answer` that is whole words: up to and including the last
-/// white space.
+/// white space, or all of it when it ends with the mark that closes a sentence (the last word
+/// of an answer has no white space after it, and with speech the answer only ends once its
+/// last sentence is spoken).
 pub fn reveal(answer: &str) -> usize {
+    if answer.ends_with(['.', '!', '?', '…', ':', ';']) {
+        return answer.len();
+    }
     answer.char_indices().rev().find(|(_, c)| c.is_whitespace()).map(|(i, c)| i + c.len_utf8()).unwrap_or(0)
 }
 
@@ -242,6 +247,9 @@ mod tests {
         assert_eq!(reveal("Grüße\nund"), "Grüße\n".len());
         assert_eq!(reveal("word"), 0);
         assert_eq!(reveal(""), 0);
+        assert_eq!(reveal("Das Neue Rathaus."), "Das Neue Rathaus.".len());
+        assert_eq!(reveal("Wirklich?"), "Wirklich?".len());
+        assert_eq!(reveal("Das Neue Rath"), "Das Neue ".len());
     }
 
     #[test]
