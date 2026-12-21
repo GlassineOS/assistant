@@ -7,6 +7,7 @@
 use crate::audio::{self, AudioError, Player, Recorder};
 use crate::chat::{plain_for, Ask, Chat, Phase};
 use crate::media::Picked;
+use crate::model::{self, Do, ModelState};
 use crate::paint::{paint, voice_name, UiMeasure};
 use crate::pen::proto::{
     glassine_handwriting_manager_v1::{self as hw_manager, GlassineHandwritingManagerV1},
@@ -14,7 +15,7 @@ use crate::pen::proto::{
 };
 use crate::pen::{Pen, Report};
 use crate::portal::{self, Pick, Source};
-use crate::scene::{build_follow, damage, max_scroll, Action, Compose, PenView, Rect, Scene, View};
+use crate::scene::{build_follow, build_setup, damage, max_scroll, Action, Compose, PenView, Rect, Scene, View};
 use crate::service::{Cmd, Msg, Question, Voiced, HEARD_NOTHING};
 use crate::settings::Settings;
 use glassine_assistant_client::{Canceller, Request};
@@ -194,9 +195,16 @@ pub struct App {
     pen_open: bool,
     pen: Pen,
     pad_area: Option<Rect>,
+    /// what the service says about the model installation; the offer screen shows while no model is installed
+    model: Option<ModelState>,
 }
 
 impl App {
+    /// The first-start screen (spec 002 Scenario 7) is up instead of the conversation.
+    fn setup_active(&self) -> bool {
+        self.model.as_ref().is_some_and(|m| m.needs_offer())
+    }
+
     fn scale(&self) -> f64 {
         if self.frac > 0 && self.viewport.is_some() {
             self.frac as f64 / 120.0
@@ -320,6 +328,9 @@ impl App {
     }
 
     fn send(&mut self) {
+        if self.setup_active() {
+            return;
+        }
         // the writing waiting to be confirmed goes in with the question
         if self.pen_open && self.pen.has_text() {
             self.pen_use();
@@ -581,6 +592,29 @@ impl App {
             Some(Action::Candidate(i)) => self.pen_pick(i),
             Some(Action::ReadAloud(i)) => self.read_aloud(i),
             Some(Action::StopReading) => self.stop(),
+            Some(Action::ModelDownload) => {
+                // the tap is the person's statement that they have seen the licence
+                if let Some(o) = self.model.as_ref().and_then(|m| m.offer.as_ref()) {
+                    let tx = self.msg_tx.clone();
+                    model::act(Do::Install { license_url: o.license_url.clone() }, move |m| {
+                        let _ = tx.send(m);
+                    });
+                }
+            }
+            Some(Action::ModelStop) => {
+                let tx = self.msg_tx.clone();
+                model::act(Do::Cancel, move |m| {
+                    let _ = tx.send(m);
+                });
+            }
+            Some(Action::ModelLicense) => {
+                if let Some(o) = self.model.as_ref().and_then(|m| m.offer.as_ref()) {
+                    let tx = self.msg_tx.clone();
+                    portal::open_url(&o.license_url, move |ok| {
+                        let _ = tx.send(Msg::LicenseOpened(ok));
+                    });
+                }
+            }
             Some(Action::RemoveImage(i)) => {
                 if i < self.images.len() {
                     self.images.remove(i);
@@ -691,6 +725,19 @@ impl App {
                 self.chat.set_speaking(None);
                 self.notice = Some(words);
             }
+            Msg::Model(st) => {
+                if st.ready() || st.working() {
+                    self.notice = None;
+                }
+                self.model = Some(st);
+            }
+            Msg::ModelFailed(words) => self.notice = Some(words.to_string()),
+            Msg::LicenseOpened(ok) => {
+                self.notice = (!ok).then(|| match self.model.as_ref().and_then(|m| m.offer.as_ref()) {
+                    Some(o) => format!("The licence could not be opened here. Its text is at {}", o.license_url),
+                    None => "The licence could not be opened here.".to_string(),
+                });
+            }
             Msg::Picked(p) => {
                 self.portal_open = false;
                 match p {
@@ -765,7 +812,11 @@ impl App {
             h,
             compose: &compose,
         };
-        let (scene, scroll) = build_follow(&mut self.measure, &view, self.follow);
+        let setup = self.model.clone().filter(|m| m.needs_offer());
+        let (scene, scroll) = match &setup {
+            Some(st) => (build_setup(&mut self.measure, st, self.notice.as_deref(), w, h), 0.0),
+            None => build_follow(&mut self.measure, &view, self.follow),
+        };
         self.scroll = scroll;
         self.pen_area(scene.pad);
 
@@ -1375,7 +1426,14 @@ pub fn run(cmd: Sender<Cmd>, rx: channel::Channel<Msg>, msg_tx: channel::Sender<
         pen_open: false,
         pen: Pen::default(),
         pad_area: None,
+        model: None,
     };
+    // no model yet? the service says, and the window offers it (a service without installation
+    // says nothing and the conversation shows as before)
+    let tx = app.msg_tx.clone();
+    model::watch(move |m| {
+        let _ = tx.send(m);
+    });
     while !app.exit {
         event_loop.dispatch(None, &mut app).map_err(|e| e.to_string())?;
     }

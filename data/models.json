@@ -1,0 +1,260 @@
+{
+  "format": 1,
+  "models": [
+    {
+      "id": "lfm3-omni-2b-q4km",
+      "name": "LFM3-Omni 2B (4-bit, Q4_K_M)",
+      "rank": 10,
+      "arch": [
+        "x86_64"
+      ],
+      "source": {
+        "name": "Hugging Face, LiquidAI/LFM3-Omni-2B-GGUF (Liquid AI)",
+        "url": "https://huggingface.co/LiquidAI/LFM3-Omni-2B-GGUF"
+      },
+      "license": {
+        "name": "LFM Open License v1.0",
+        "url": "https://huggingface.co/LiquidAI/LFM3-Omni-2B-GGUF/resolve/d508b88f08a5b4286f2d2805a6a8d69a0ff44c72/LICENSE",
+        "summary": "You may use, change and share the model for free. Commercial use is licensed only while your organisation's annual revenue is below US$ 10 million; above that you need a licence from Liquid AI. Non-profit organisations are exempt for non-commercial and research use. Read the full text before you agree."
+      },
+      "files": [
+        {
+          "name": "text.gguf",
+          "url": "https://huggingface.co/LiquidAI/LFM3-Omni-2B-GGUF/resolve/d508b88f08a5b4286f2d2805a6a8d69a0ff44c72/LFM3-Omni-2B-Q4_K_M.gguf",
+          "sha256": "9f8d30e9d4fd7a9349d586e077988229b3ca0a0e4ad730897563d1eccc9893e2",
+          "size": 1099630080,
+          "role": "text"
+        },
+        {
+          "name": "mmproj.gguf",
+          "url": "https://huggingface.co/LiquidAI/LFM3-Omni-2B-GGUF/resolve/d508b88f08a5b4286f2d2805a6a8d69a0ff44c72/mmproj-LFM3-Omni-2B-Q4_0.gguf",
+          "sha256": "c7341273f1757b33ccd9e6f8b17007eb81307d26c90d8c36c22efb45fd3d82eb",
+          "size": 270576544,
+          "role": "mmproj"
+        }
+      ],
+      "post": [
+        "split-mmproj"
+      ],
+      "manifest": {
+        "format": 1,
+        "text_model": "text.gguf",
+        "encoders": {
+          "vision": "mm-vision.gguf",
+          "audio_in": "mm-audio_in.gguf",
+          "speech_out": "mm-speech_out.gguf"
+        },
+        "capabilities": [
+          "answer",
+          "transform",
+          "transcribe",
+          "describe",
+          "speak"
+        ],
+        "languages": [
+          {
+            "code": "en",
+            "quality": "good"
+          },
+          {
+            "code": "de",
+            "quality": "good"
+          },
+          {
+            "code": "fr",
+            "quality": "good"
+          },
+          {
+            "code": "es",
+            "quality": "good"
+          },
+          {
+            "code": "it",
+            "quality": "fair"
+          },
+          {
+            "code": "pt",
+            "quality": "fair"
+          },
+          {
+            "code": "ja",
+            "quality": "fair"
+          },
+          {
+            "code": "ko",
+            "quality": "fair"
+          },
+          {
+            "code": "zh",
+            "quality": "fair"
+          },
+          {
+            "code": "ar",
+            "quality": "basic"
+          }
+        ],
+        "voices": [
+          {
+            "id": "female",
+            "language": "*",
+            "fast": false
+          },
+          {
+            "id": "male",
+            "language": "*",
+            "fast": false
+          }
+        ],
+        "memory_bytes": 2415919104,
+        "context_tokens": 4096,
+        "max_new_tokens": 1024,
+        "max_step_ms": 200,
+        "max_parallel": 4,
+        "max_conversations": 4,
+        "max_request_bytes": 8388608,
+        "max_audio_seconds": 120,
+        "image_max_tokens": 512,
+        "default_language": "en",
+        "sampling": {
+          "temperature": 0.3,
+          "min_p": 0.15,
+          "repeat_penalty": 1.05,
+          "repeat_last_n": 256,
+          "dry_multiplier": 0.8,
+          "dry_base": 1.75,
+          "dry_allowed_length": 2,
+          "dry_last_n": -1,
+          "seed": 1
+        }
+      }
+    },
+    {
+      "id": "lfm3-omni-2b-q4",
+      "name": "LFM3-Omni 2B (4-bit, Q4_0)",
+      "rank": 5,
+      "arch": [
+        "aarch64",
+        "x86_64"
+      ],
+      "source": {
+        "name": "Hugging Face, LiquidAI/LFM3-Omni-2B-GGUF (Liquid AI)",
+        "url": "https://huggingface.co/LiquidAI/LFM3-Omni-2B-GGUF"
+      },
+      "license": {
+        "name": "LFM Open License v1.0",
+        "url": "https://huggingface.co/LiquidAI/LFM3-Omni-2B-GGUF/resolve/d508b88f08a5b4286f2d2805a6a8d69a0ff44c72/LICENSE",
+        "summary": "You may use, change and share the model for free. Commercial use is licensed only while your organisation's annual revenue is below US$ 10 million; above that you need a licence from Liquid AI. Non-profit organisations are exempt for non-commercial and research use. Read the full text before you agree."
+      },
+      "files": [
+        {
+          "name": "text.gguf",
+          "url": "https://huggingface.co/LiquidAI/LFM3-Omni-2B-GGUF/resolve/d508b88f08a5b4286f2d2805a6a8d69a0ff44c72/LFM3-Omni-2B-Q4_0.gguf",
+          "sha256": "6d2273a383b92dd7c5db0eb4c8dfeae13e805b485a6621c4b391ae179c2b5f28",
+          "size": 1049617920,
+          "role": "text"
+        },
+        {
+          "name": "mmproj.gguf",
+          "url": "https://huggingface.co/LiquidAI/LFM3-Omni-2B-GGUF/resolve/d508b88f08a5b4286f2d2805a6a8d69a0ff44c72/mmproj-LFM3-Omni-2B-Q4_0.gguf",
+          "sha256": "c7341273f1757b33ccd9e6f8b17007eb81307d26c90d8c36c22efb45fd3d82eb",
+          "size": 270576544,
+          "role": "mmproj"
+        }
+      ],
+      "post": [
+        "split-mmproj"
+      ],
+      "manifest": {
+        "format": 1,
+        "text_model": "text.gguf",
+        "encoders": {
+          "vision": "mm-vision.gguf",
+          "audio_in": "mm-audio_in.gguf",
+          "speech_out": "mm-speech_out.gguf"
+        },
+        "capabilities": [
+          "answer",
+          "transform",
+          "transcribe",
+          "describe",
+          "speak"
+        ],
+        "languages": [
+          {
+            "code": "en",
+            "quality": "good"
+          },
+          {
+            "code": "de",
+            "quality": "good"
+          },
+          {
+            "code": "fr",
+            "quality": "good"
+          },
+          {
+            "code": "es",
+            "quality": "good"
+          },
+          {
+            "code": "it",
+            "quality": "fair"
+          },
+          {
+            "code": "pt",
+            "quality": "fair"
+          },
+          {
+            "code": "ja",
+            "quality": "fair"
+          },
+          {
+            "code": "ko",
+            "quality": "fair"
+          },
+          {
+            "code": "zh",
+            "quality": "fair"
+          },
+          {
+            "code": "ar",
+            "quality": "basic"
+          }
+        ],
+        "voices": [
+          {
+            "id": "female",
+            "language": "*",
+            "fast": false
+          },
+          {
+            "id": "male",
+            "language": "*",
+            "fast": false
+          }
+        ],
+        "memory_bytes": 2147483648,
+        "context_tokens": 4096,
+        "max_new_tokens": 1024,
+        "max_step_ms": 200,
+        "max_parallel": 4,
+        "max_conversations": 4,
+        "max_request_bytes": 8388608,
+        "max_audio_seconds": 120,
+        "image_max_tokens": 512,
+        "default_language": "en",
+        "sampling": {
+          "temperature": 0.3,
+          "min_p": 0.15,
+          "repeat_penalty": 1.05,
+          "repeat_last_n": 256,
+          "dry_multiplier": 0.8,
+          "dry_base": 1.75,
+          "dry_allowed_length": 2,
+          "dry_last_n": -1,
+          "seed": 1
+        }
+      }
+    }
+  ]
+}

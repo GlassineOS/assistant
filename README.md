@@ -19,7 +19,10 @@ actions and the assistant app are clients like any other; the app has no private
 
 ## Privacy
 
-Everything runs on the device. There is no network code and no telemetry. The person
+Everything runs on the device. There is no telemetry, and nothing the person says, writes
+or shows leaves it. The service's only network use is installing the model: on the first start
+without one, the app offers a download (name, size, source and licence shown first), and the
+service fetches, checks and installs it (`docs/model-install.md`). The person
 decides per app whether it may use the assistant, and separately whether it may do so in
 the background.
 

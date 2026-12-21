@@ -27,9 +27,13 @@ pub enum EngineLine {
 }
 
 impl EngineProc {
-    pub fn spawn(cmd: &[String], gen: u64, tx: Sender<Msg>) -> io::Result<EngineProc> {
+    pub fn spawn(cmd: &[String], manifest: &std::path::Path, gen: u64, tx: Sender<Msg>) -> io::Result<EngineProc> {
         let mut c = Command::new(&cmd[0]);
-        c.args(&cmd[1..]).stdin(Stdio::piped()).stdout(Stdio::piped());
+        // the manifest the service goes by is the engine's too (an `--manifest` in `cmd` wins)
+        c.args(&cmd[1..])
+            .env("GLASSINE_ASSISTANT_MODEL_MANIFEST", manifest)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped());
         unsafe {
             // the service blocks its signals to take them on one thread; the engine gets
             // the default mask back

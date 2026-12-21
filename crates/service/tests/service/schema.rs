@@ -197,6 +197,13 @@ fn the_services_own_lines_match_the_schema() {
     call(&mut settings, "permission.list", json!({}));
     call(&mut settings, "usage.list", json!({"app": "org.example.A"}));
     call(&mut settings, "usage.clear", json!({}));
+    // the model installation: the state with no model on offer, the catalog, an install without
+    // the licence statement, stopping and removing
+    call(&mut settings, "model.state", json!({}));
+    call(&mut settings, "model.catalog", json!({}));
+    call(&mut settings, "model.install", json!({"accept_license": false}));
+    call(&mut settings, "model.cancel", json!({}));
+    call(&mut settings, "model.remove", json!({}));
     let mut boxed = env.raw("org.example.B");
     call(&mut boxed, "usage.list", json!({}));
     call(&mut boxed, "request.start", json!({"capability": "answer", "input": {"text": "x"}}));

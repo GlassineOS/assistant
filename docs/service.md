@@ -5,7 +5,7 @@
 `glassine-assistant-service` (spec 001, `specs/001-assistant-service/spec.md`) holds one
 language model for every app in the person's session and offers it through one public,
 versioned interface: **answer**, **transform**, **transcribe**, **speak** and **describe**.
-Everything runs on the device: the service has no network code and no telemetry (FR-006).
+Everything runs on the device: what apps and the person send never leaves it, and there is no telemetry (FR-006). The service's only network use is fetching the model, on the person's confirmation (`docs/model-install.md`).
 
 It is the **front**: the socket, who is calling, permissions, the usage list, scheduling and
 memory. The model lives in the **engine**, a separate program behind a line contract
@@ -116,6 +116,11 @@ the service runs, which the system's own apps keep true.
 | `permission.list` | | `apps`: every app with a choice, and the system's, with its states | unsandboxed only |
 | `usage.list` | `app` (optional) | `entries`: `app`, `capability`, `started` (unix seconds), `compute_ms` | unsandboxed only |
 | `usage.clear` | `app` (optional) | `{}` | unsandboxed only |
+| `model.state` | | `state` (`none`, `downloading`, `verifying`, `installing`, `installed`, `failed`), `installed` (`id`, `name`, `by_service`, `disk_bytes`, `license`), `offer` (name, sizes, `source`, `license` for this device), `progress` (`done_bytes`, `total_bytes`, while working), `error` (`code`, `message`) | any |
+| `model.catalog` | | `models`: every offer for this device, the suggested first | any |
+| `model.install` | `accept_license` (true: the person has seen and accepted the licence), `model` (catalog id; default the offer), `license_url` (the address shown) | the state | unsandboxed only |
+| `model.cancel` | | the state | unsandboxed only |
+| `model.remove` | | the state | unsandboxed only |
 | `request.start` | `capability`, `input`, `options`, `bounds`, `private`, `priority` | `request` (id), `priority` | any with `use` |
 | `request.input` | `request`, `audio` (base64), `last` | `{}` | the request's app |
 | `request.stop` | `request` | `{}` | the request's app |
@@ -131,8 +136,24 @@ installed model does not carry is not listed and is answered `unsupported`. **An
 keeps working on a newer system**: version 1 only ever gains optional fields and new `kind`s of
 piece, which clients ignore when they don't know them.
 
-`status` and the person's tools (`permission.*`, `usage.*`) do not count as use of the model:
+`status`, `model.*` and the person's tools (`permission.*`, `usage.*`) do not count as use of the model:
 they neither start the engine nor keep it from being released.
+
+## Installing the model (FR-027 to FR-034)
+
+With no model installed, every request is answered `no-model` and `model.state` says what is on offer
+for this device: the model's name, how much it downloads and takes, where it comes from and its licence
+(name, link, summary), so an app can show all of it before the person agrees. `model.install` starts
+the installation: only the person's own tools can (as with permissions, a sandboxed app is answered
+`not-allowed`), and only with `accept_license: true`, which means the person has seen and accepted the
+licence; the service records that next to the model. The service fetches, checks and installs the model
+on its own thread and keeps running for it with no client connected; `model.state` (any app) follows it
+(`done_bytes` of `total_bytes`) and `model.cancel` stops it (a second `model.install` continues from the
+byte where it stopped). A failure is the state `failed` with a code: `no-space`, `no-connection`,
+`download-failed`, `checksum-mismatch` or `install-failed`. `model.remove` deletes a model the service
+installed (not one the person placed there) and everything fetched for an installation; it is
+answered `busy` while a request runs. A model that is installed already is refused by `model.install`
+(`bad-request`: remove it first). How it works, the catalog and how to add a model: `docs/model-install.md`.
 
 ## Capabilities (FR-012)
 
@@ -313,7 +334,9 @@ the model).
 | Key | Default | |
 |---|---|---|
 | `engine_command` | `["/usr/libexec/glassine-assistant/engine"]` | the engine: program and arguments |
-| `model_manifest` | `/usr/share/glassine/assistant/model.json` | read for `memory_bytes` and whether a model is installed; the real engine reads the rest (docs/engine.md, "The manifest fields"); a non-default path is also given to the engine as `--manifest` in `engine_command` |
+| `model_manifest` | `$XDG_DATA_HOME/glassine/assistant/model.json`, else the system's `/usr/share/glassine/assistant/model.json` when only that exists | read for `memory_bytes` and whether a model is installed; its directory is where an installed model goes; the real engine reads the rest (docs/engine.md, "The manifest fields") and gets the same path in `GLASSINE_ASSISTANT_MODEL_MANIFEST` (an `--manifest` in `engine_command` wins) |
+| `catalog_files`, `catalog_dirs` | `["/usr/share/glassine/assistant/models.json"]`, `["/etc/glassine/assistant/models.d", "$XDG_DATA_HOME/glassine/assistant/models.d"]` | the model catalog (docs/model-install.md); later entries replace earlier ones of the same id |
+| `catalog_arch`, `cpu_sysfs` | the running architecture, `/sys/devices/system/cpu` | the architecture the catalog is read for; where the cores are counted (tests give their own) |
 | `memory_margin_mb` | 512 | kept free beyond the model's need |
 | `idle_seconds` | 300 | the engine leaves after this long without use |
 | `service_idle_seconds` | 60 | the service leaves after this long without clients and engine |
@@ -328,6 +351,9 @@ the model).
 | `load_timeout_seconds` | 120 | for `hello` and `load` of the engine |
 | `meminfo`, `psi` | the `/proc` files | where memory is read (tests give their own) |
 | `poll_seconds` | 1 | memory check while the engine idles |
+
+A client library call for each model method is in `crates/client` (`model_state`, `model_install`, ...), and
+`glassine-assistant model` is the command line for them.
 
 The service never reads a fake `/proc`: the keys that would let a caller be taken for another
 process (`proc_root`, `test_sockets`) exist only in a build with the `test-hooks` feature, which

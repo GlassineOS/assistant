@@ -9,13 +9,14 @@
       "required": ["method"],
       "properties": {
         "id": {"description": "any JSON value; the response carries it back"},
-        "method": {"enum": ["hello", "status", "permission.get", "permission.set", "permission.list", "usage.list", "usage.clear", "request.start", "request.input", "request.stop", "conversation.open", "conversation.turn", "conversation.close"]},
+        "method": {"enum": ["hello", "status", "permission.get", "permission.set", "permission.list", "usage.list", "usage.clear", "model.state", "model.catalog", "model.install", "model.cancel", "model.remove", "request.start", "request.input", "request.stop", "conversation.open", "conversation.turn", "conversation.close"]},
         "params": {"type": "object"}
       },
       "allOf": [
         {"if": {"properties": {"method": {"const": "permission.set"}}}, "then": {"properties": {"params": {"$ref": "#/$defs/methods/permission.set/params"}}, "required": ["params"]}},
         {"if": {"properties": {"method": {"const": "usage.list"}}}, "then": {"properties": {"params": {"$ref": "#/$defs/methods/usage.list/params"}}}},
         {"if": {"properties": {"method": {"const": "usage.clear"}}}, "then": {"properties": {"params": {"$ref": "#/$defs/methods/usage.clear/params"}}}},
+        {"if": {"properties": {"method": {"const": "model.install"}}}, "then": {"properties": {"params": {"$ref": "#/$defs/methods/model.install/params"}}, "required": ["params"]}},
         {"if": {"properties": {"method": {"const": "request.start"}}}, "then": {"properties": {"params": {"$ref": "#/$defs/methods/request.start/params"}}, "required": ["params"]}},
         {"if": {"properties": {"method": {"const": "request.input"}}}, "then": {"properties": {"params": {"$ref": "#/$defs/methods/request.input/params"}}, "required": ["params"]}},
         {"if": {"properties": {"method": {"const": "request.stop"}}}, "then": {"properties": {"params": {"$ref": "#/$defs/methods/request.stop/params"}}, "required": ["params"]}},
@@ -100,6 +101,59 @@
     },
     "base64": {"type": "string", "pattern": "^([A-Za-z0-9+/]{4})*([A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$"},
     "permissionState": {"enum": ["allowed", "refused", "unasked"]},
+    "modelOffer": {
+      "description": "A model that can be installed, with everything the person must see before agreeing (FR-028): its sizes, where it comes from and its licence.",
+      "type": "object",
+      "required": ["id", "name", "download_bytes", "disk_bytes", "source", "license"],
+      "properties": {
+        "id": {"type": "string"},
+        "name": {"type": "string"},
+        "download_bytes": {"type": "integer", "minimum": 1},
+        "disk_bytes": {"type": "integer", "minimum": 1},
+        "source": {"type": "object", "required": ["name", "url"], "properties": {"name": {"type": "string"}, "url": {"type": "string"}}},
+        "license": {
+          "type": "object",
+          "required": ["name", "url", "summary"],
+          "properties": {"name": {"type": "string"}, "url": {"type": "string", "description": "the full text"}, "summary": {"type": "string", "description": "a few plain sentences; may be empty"}}
+        }
+      }
+    },
+    "modelState": {
+      "type": "object",
+      "required": ["state", "installed", "offer", "error"],
+      "properties": {
+        "state": {
+          "enum": ["none", "downloading", "verifying", "installing", "installed", "failed"],
+          "description": "none: no model; downloading, verifying (a partial file is being checked), installing (the files are being put together): working; installed; failed: see error. An installation goes on without a client."
+        },
+        "installed": {
+          "type": ["object", "null"],
+          "properties": {
+            "id": {"type": ["string", "null"], "description": "the catalog id; null for a model the person placed there themselves"},
+            "name": {"type": ["string", "null"]},
+            "by_service": {"type": "boolean", "description": "the service installed it, and removes it on model.remove"},
+            "disk_bytes": {"type": ["integer", "null"]},
+            "license": {"type": ["object", "null"], "description": "the licence accepted: name, url, accepted_at"}
+          }
+        },
+        "offer": {"oneOf": [{"$ref": "#/$defs/modelOffer"}, {"type": "null"}], "description": "the model on offer for this device, null when the catalog has none"},
+        "progress": {
+          "type": "object",
+          "description": "present while working",
+          "required": ["done_bytes", "total_bytes"],
+          "properties": {"model": {"type": ["string", "null"]}, "name": {"type": "string"}, "file": {"type": "string"}, "done_bytes": {"type": "integer", "minimum": 0}, "total_bytes": {"type": "integer", "minimum": 0}}
+        },
+        "error": {
+          "type": ["object", "null"],
+          "description": "set when state is failed",
+          "required": ["code", "message"],
+          "properties": {
+            "code": {"enum": ["no-space", "no-connection", "download-failed", "checksum-mismatch", "install-failed"], "description": "no-space: the device has no room; no-connection: the server could not be reached or the connection kept failing; download-failed: the server refused or answered something else than the file; checksum-mismatch: the file is not the one the catalog promises (deleted); install-failed: putting the files together failed"},
+            "message": {"type": "string"}
+          }
+        }
+      }
+    },
     "permissions": {
       "type": "object",
       "required": ["use", "background"],
@@ -275,6 +329,25 @@
         }
       },
       "usage.clear": {"params": {"type": "object", "properties": {"app": {"type": ["string", "null"]}}}, "result": {"type": "object"}},
+      "model.state": {"params": {"type": "object"}, "result": {"$ref": "#/$defs/modelState"}},
+      "model.catalog": {
+        "params": {"type": "object"},
+        "result": {"type": "object", "required": ["models"], "properties": {"models": {"type": "array", "items": {"$ref": "#/$defs/modelOffer"}}}}
+      },
+      "model.install": {
+        "params": {
+          "type": "object",
+          "required": ["accept_license"],
+          "properties": {
+            "accept_license": {"type": "boolean", "description": "true: the person has seen and accepted the licence of this model (FR-029); without it nothing starts"},
+            "model": {"type": "string", "description": "a catalog id; the model on offer when absent"},
+            "license_url": {"type": "string", "description": "the licence address that was shown; refused when it is not the model's"}
+          }
+        },
+        "result": {"$ref": "#/$defs/modelState"}
+      },
+      "model.cancel": {"params": {"type": "object"}, "result": {"$ref": "#/$defs/modelState"}},
+      "model.remove": {"params": {"type": "object"}, "result": {"$ref": "#/$defs/modelState"}},
       "request.start": {
         "params": {"$ref": "#/$defs/startParams"},
         "result": {

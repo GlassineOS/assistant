@@ -305,16 +305,27 @@ fn a_private_request_leaves_no_usage_entry() {
     assert_eq!(e.code(), Some("bad-request"));
 }
 
-// FR-006: no network. The service's code opens unix sockets only.
+// FR-006: what apps send never leaves the device. Network code is confined to the model installer
+// (`install.rs`, the one file that uses an HTTP client); the catalog (`catalog.rs`) handles
+// addresses as text; every other file of the service, and the whole client library, opens unix
+// sockets only.
 #[test]
-fn the_service_has_no_network_code() {
+fn network_code_is_the_model_installer_alone() {
+    let bad = ["TcpStream", "TcpListener", "UdpSocket", "AF_INET", "http://", "https://", "ureq"];
     for dir in ["../service/src", "../client/src"] {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(dir);
         for f in walk(&root) {
+            let name = f.file_name().unwrap().to_string_lossy().into_owned();
+            let service = dir.contains("service");
+            let allowed: &[&str] = match (service, name.as_str()) {
+                (true, "install.rs") => &bad,
+                (true, "catalog.rs") => &["http://", "https://"],
+                _ => &[],
+            };
             let t = std::fs::read_to_string(&f).unwrap();
-            for bad in ["TcpStream", "TcpListener", "UdpSocket", "AF_INET", "http://", "https://"] {
-                let hits = t.lines().filter(|l| l.contains(bad) && !l.trim_start().starts_with("//")).count();
-                assert_eq!(hits, 0, "{} mentions {bad}", f.display());
+            for b in bad.iter().filter(|b| !allowed.contains(b)) {
+                let hits = t.lines().filter(|l| l.contains(b) && !l.trim_start().starts_with("//")).count();
+                assert_eq!(hits, 0, "{} mentions {b}", f.display());
             }
         }
     }

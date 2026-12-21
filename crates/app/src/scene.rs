@@ -6,6 +6,7 @@
 
 use crate::chat::{Chat, Phase};
 use crate::media::Thumb;
+use crate::model::{failure_words, size_words, ModelState};
 use std::sync::Arc;
 
 pub const PAD: f64 = 16.0;
@@ -140,6 +141,11 @@ pub enum Action {
     StopReading,
     /// take image `i` off the question
     RemoveImage(usize),
+    /// the model offer: download it (and with it accept its licence), or stop the download
+    ModelDownload,
+    ModelStop,
+    /// open the licence text
+    ModelLicense,
 }
 
 /// A stroke of the pen, to draw as a line.
@@ -675,6 +681,161 @@ pub fn build(m: &mut dyn Measure, v: &View) -> Scene {
     }
 
     Scene { items: b.items, hits, viewport, content_h, window, pad: pad_rect }
+}
+
+/// The screen of a first start without a model (spec 002 Scenario 7): what is on offer with its
+/// size, source and licence, a Download button that means "I have read the licence", then the
+/// progress, or the reason a try failed with Try again. It has no animation: the bar and the
+/// numbers change when the service reports, about once a second.
+pub fn build_setup(m: &mut dyn Measure, st: &ModelState, notice: Option<&str>, w: f64, h: f64) -> Scene {
+    let window = Rect::new(0.0, 0.0, w, h);
+    let viewport = Rect::new(0.0, BAR_H, w, (h - BAR_H).max(0.0));
+    let lh = m.line_height(FontKind::Body) * 1.3;
+    let small = m.line_height(FontKind::Small) * 1.25;
+    let mut b = B { m, items: Vec::new(), viewport, shift: 0.0 };
+    let mut hits = Vec::new();
+    b.push(false, Shape::Fill(window), window);
+    let th = b.m.line_height(FontKind::Title);
+    b.text_item(false, PAD, (BAR_H - th) / 2.0, "Assistant", FontKind::Title, Colour::Ink, false);
+    b.push(false, Shape::Bar(Rect::new(0.0, BAR_H - 1.0, w, 1.0), Colour::Sub), Rect::new(0.0, BAR_H - 1.0, w, 1.0));
+
+    let cw = w - 2.0 * PAD;
+    let mut y = BAR_H + 20.0;
+    let lines = |b: &mut B, y: &mut f64, text: &str, font: FontKind, colour: Colour, step: f64| {
+        for l in wrap(b.m, font, text, cw) {
+            if !l.is_empty() {
+                b.text_item(false, PAD, *y, &l, font, colour, false);
+            }
+            *y += step;
+        }
+    };
+    lines(&mut b, &mut y, "The assistant needs its model", FontKind::Title, Colour::Ink, th * 1.2);
+    y += 4.0;
+    lines(
+        &mut b,
+        &mut y,
+        "It is downloaded once and then works on this device alone. Nothing you say or write is sent anywhere.",
+        FontKind::Body,
+        Colour::Ink,
+        lh,
+    );
+    y += 10.0;
+
+    if let Some(o) = &st.offer {
+        // the card: what, how big, from where, under which licence
+        let inner = cw - 2.0 * CARD_PAD;
+        let mut rows: Vec<(String, FontKind, Colour)> = vec![(o.name.clone(), FontKind::Body, Colour::Ink)];
+        rows.push((
+            format!("Download {}, needs {} on this device", size_words(o.download_bytes), size_words(o.disk_bytes)),
+            FontKind::Small,
+            Colour::Ink,
+        ));
+        rows.push((format!("From {}", o.source_name), FontKind::Small, Colour::Sub));
+        rows.push((format!("Licence: {}", o.license_name), FontKind::Small, Colour::Ink));
+        if !o.license_summary.is_empty() {
+            rows.push((o.license_summary.clone(), FontKind::Small, Colour::Sub));
+        }
+        let mut wrapped: Vec<(String, FontKind, Colour)> = Vec::new();
+        for (t, f, c) in rows {
+            for l in wrap(b.m, f, &t, inner) {
+                wrapped.push((l, f, c));
+            }
+        }
+        let body_h: f64 = wrapped.iter().map(|(_, f, _)| if *f == FontKind::Body { lh } else { small }).sum();
+        let card_h = body_h + 2.0 * CARD_PAD;
+        b.boxed(false, Rect::new(PAD, y, cw, card_h), BoxKind::Card);
+        let mut cy = y + CARD_PAD - 2.0;
+        for (l, f, c) in &wrapped {
+            b.text_item(false, PAD + CARD_PAD, cy, l, *f, *c, false);
+            cy += if *f == FontKind::Body { lh } else { small };
+        }
+        y += card_h + 10.0;
+        // the licence text: a button that opens it
+        let lic_w = button_w(b.m, "Read the licence");
+        let lic = Rect::new(PAD, y, lic_w, TAP);
+        button(&mut b, lic, "Read the licence", BoxKind::Button, Colour::Ink);
+        hits.push((lic, Action::ModelLicense));
+        y += TAP + 14.0;
+    }
+
+    if st.working() {
+        let (words, frac) = match st.state.as_str() {
+            "downloading" => (
+                format!("Downloading… {} of {}", size_words(st.done_bytes), size_words(st.total_bytes)),
+                if st.total_bytes > 0 { st.done_bytes as f64 / st.total_bytes as f64 } else { 0.0 },
+            ),
+            "verifying" => ("Checking what was downloaded…".to_string(), 1.0),
+            _ => ("Setting the model up…".to_string(), 1.0),
+        };
+        let bar = Rect::new(PAD, y, cw, 18.0);
+        b.boxed(false, bar, BoxKind::Field);
+        let fill = Rect::new(bar.x + 3.0, bar.y + 3.0, ((bar.w - 6.0) * frac.clamp(0.0, 1.0)).max(0.0), bar.h - 6.0);
+        if fill.w > 0.0 {
+            b.push(
+                false,
+                Shape::Bar(fill, Colour::Ink),
+                Rect::new(fill.x - 1.0, fill.y - 1.0, fill.w + 2.0, fill.h + 2.0),
+            );
+        }
+        y += bar.h + 10.0;
+        lines(&mut b, &mut y, &words, FontKind::Body, Colour::Ink, lh);
+        if st.state == "downloading" {
+            let stop_w = button_w(b.m, "Stop");
+            let stop = Rect::new(PAD, y + 4.0, stop_w, TAP);
+            button(&mut b, stop, "Stop", BoxKind::Button, Colour::Ink);
+            hits.push((stop, Action::ModelStop));
+        }
+    } else if st.offer.is_some() {
+        if st.state == "failed" {
+            let icon = 28.0;
+            let l = wrap(b.m, FontKind::Body, failure_words(st.error.as_deref()), cw - 2.0 * CARD_PAD - icon - 8.0);
+            let eh = (l.len() as f64 * lh + 2.0 * CARD_PAD - 4.0).max(icon + 2.0 * CARD_PAD);
+            b.boxed(false, Rect::new(PAD, y, cw, eh), BoxKind::Error);
+            b.push(
+                false,
+                Shape::Icon {
+                    name: "dialog-warning-symbolic",
+                    cx: PAD + CARD_PAD + icon / 2.0,
+                    cy: y + CARD_PAD + icon / 2.0,
+                    px: icon,
+                },
+                Rect::new(PAD + CARD_PAD - 2.0, y + CARD_PAD - 2.0, icon + 4.0, icon + 4.0),
+            );
+            for (k, s) in l.iter().enumerate() {
+                b.text_item(
+                    false,
+                    PAD + CARD_PAD + icon + 8.0,
+                    y + CARD_PAD - 2.0 + k as f64 * lh,
+                    s,
+                    FontKind::Body,
+                    Colour::Ink,
+                    false,
+                );
+            }
+            y += eh + 12.0;
+        } else {
+            lines(
+                &mut b,
+                &mut y,
+                "By tapping Download you accept the licence above.",
+                FontKind::Small,
+                Colour::Sub,
+                small,
+            );
+            y += 6.0;
+        }
+        let label = if st.state == "failed" { "Try again" } else { "Download" };
+        let bw = button_w(b.m, "Download").max(button_w(b.m, "Try again")) + 24.0;
+        let r = Rect::new(PAD, y, bw, TAP + 6.0);
+        button(&mut b, r, label, BoxKind::Primary, Colour::OnPrimary);
+        hits.push((r, Action::ModelDownload));
+        y += TAP + 6.0;
+    }
+    if let Some(n) = notice {
+        y += 14.0;
+        lines(&mut b, &mut y, n, FontKind::Small, Colour::Ink, small);
+    }
+    Scene { items: b.items, hits, viewport: Rect::new(0.0, BAR_H, w, 0.0), content_h: 0.0, window, pad: None }
 }
 
 /// The least and the most the conversation scrolls: it may scroll until its end is in the

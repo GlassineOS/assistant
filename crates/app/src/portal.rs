@@ -68,3 +68,18 @@ pub fn pick(source: Source, done: impl FnOnce(Pick) + Send + 'static) {
         done(pollster::block_on(ask(source)));
     });
 }
+
+/// Opens an address (the model's licence text) with the system's default program, through the
+/// portal; `done` gets whether it worked. Only https addresses are opened.
+pub fn open_url(url: &str, done: impl FnOnce(bool) + Send + 'static) {
+    let url = url.to_string();
+    let _ = std::thread::Builder::new().name("assistant-portal-uri".into()).spawn(move || {
+        let ok = match ashpd::url::Url::parse(&url) {
+            Ok(u) if u.scheme() == "https" => pollster::block_on(async {
+                ashpd::desktop::open_uri::OpenFileRequest::default().send_uri(&u).await.is_ok()
+            }),
+            _ => false,
+        };
+        done(ok);
+    });
+}

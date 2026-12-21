@@ -11,8 +11,21 @@ use std::time::Duration;
 pub struct Config {
     /// the engine: program and arguments (docs/engine.md)
     pub engine_command: Vec<String>,
-    /// the model manifest; the front reads `memory_bytes` from it (FR-022)
+    /// the model manifest; the front reads `memory_bytes` from it (FR-022). Its directory is
+    /// where an installed model goes (docs/model-install.md). Default: the person's own
+    /// (`$XDG_DATA_HOME/glassine/assistant/model.json`), else the system's when only that exists.
     pub model_manifest: PathBuf,
+    /// `model_manifest` was named in the configuration: no other manifest is looked for
+    pub manifest_named: bool,
+    /// the manifest of a model the system itself ships
+    pub system_manifest: PathBuf,
+    /// the model catalog files, then the directories whose `*.json` add to it (FR-027)
+    pub catalog_files: Vec<PathBuf>,
+    pub catalog_dirs: Vec<PathBuf>,
+    /// the architecture the catalog is read for (`std::env::consts::ARCH`)
+    pub catalog_arch: String,
+    /// where the processor topology is read (`/sys/devices/system/cpu`)
+    pub cpu_sysfs: PathBuf,
     /// memory kept free beyond the model's need (FR-022)
     pub memory_margin: u64,
     /// the engine leaves after this long without work (FR-021)
@@ -62,7 +75,16 @@ impl Default for Config {
     fn default() -> Config {
         Config {
             engine_command: vec!["/usr/libexec/glassine-assistant/engine".into()],
-            model_manifest: "/usr/share/glassine/assistant/model.json".into(),
+            model_manifest: xdg("XDG_DATA_HOME", ".local/share").join("glassine/assistant/model.json"),
+            manifest_named: false,
+            system_manifest: "/usr/share/glassine/assistant/model.json".into(),
+            catalog_files: vec!["/usr/share/glassine/assistant/models.json".into()],
+            catalog_dirs: vec![
+                "/etc/glassine/assistant/models.d".into(),
+                xdg("XDG_DATA_HOME", ".local/share").join("glassine/assistant/models.d"),
+            ],
+            catalog_arch: std::env::consts::ARCH.into(),
+            cpu_sysfs: "/sys/devices/system/cpu".into(),
             memory_margin: 512 << 20,
             idle: Duration::from_secs(300),
             service_idle: Duration::from_secs(60),
@@ -97,6 +119,22 @@ fn strings(v: &Value) -> Option<Vec<String>> {
 }
 
 impl Config {
+    /// The manifest of the model in use: the one the configuration names, else the person's
+    /// own when it exists, else the system's when it exists, else the person's (where an
+    /// installed model goes).
+    pub fn manifest_path(&self) -> PathBuf {
+        if self.manifest_named || self.model_manifest.exists() || !self.system_manifest.exists() {
+            self.model_manifest.clone()
+        } else {
+            self.system_manifest.clone()
+        }
+    }
+
+    /// Where an installed model goes: the directory of the person's manifest.
+    pub fn model_dir(&self) -> PathBuf {
+        self.model_manifest.parent().map(Path::to_path_buf).unwrap_or_default()
+    }
+
     /// Where the configuration is looked for when none is named: the person's, then the
     /// system's.
     pub fn default_files() -> Vec<PathBuf> {
@@ -116,7 +154,14 @@ impl Config {
                     let a = strings(v).filter(|a| !a.is_empty()).ok_or_else(bad)?;
                     c.engine_command = a;
                 }
-                "model_manifest" => c.model_manifest = v.as_str().ok_or_else(bad)?.into(),
+                "model_manifest" => {
+                    c.model_manifest = v.as_str().ok_or_else(bad)?.into();
+                    c.manifest_named = true;
+                }
+                "catalog_files" => c.catalog_files = strings(v).ok_or_else(bad)?.into_iter().map(Into::into).collect(),
+                "catalog_dirs" => c.catalog_dirs = strings(v).ok_or_else(bad)?.into_iter().map(Into::into).collect(),
+                "catalog_arch" => c.catalog_arch = v.as_str().filter(|a| !a.is_empty()).ok_or_else(bad)?.into(),
+                "cpu_sysfs" => c.cpu_sysfs = v.as_str().ok_or_else(bad)?.into(),
                 "memory_margin_mb" => c.memory_margin = v.as_u64().ok_or_else(bad)? << 20,
                 "idle_seconds" => c.idle = secs(v).ok_or_else(bad)?,
                 "service_idle_seconds" => c.service_idle = secs(v).ok_or_else(bad)?,

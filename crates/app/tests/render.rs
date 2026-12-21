@@ -365,3 +365,52 @@ fn the_other_ways_to_ask_redraw_only_what_changed() {
     let share = check_incremental(&mut r, &steps, "incremental-modalities-final.png");
     assert!(share < 0.5, "{share}");
 }
+
+// Spec 002 Scenario 7, FR-013: the first start without a model. The three screens (the offer,
+// the download, a failure) are drawn and saved, and the progress changes only its own part of
+// the screen: no full-window redraw while the bytes count up.
+#[test]
+fn the_model_offer_screens_and_their_incremental_progress() {
+    use glassine_assistant_app::model::ModelState;
+    use glassine_assistant_app::scene::build_setup;
+    let _l = lock();
+    let mut r = Rig::new("editorial", "light");
+    let offer = serde_json::json!({
+        "id": "m", "name": "LFM3-Omni 2B (4-bit, Q4_K_M)", "download_bytes": 1_369_000_000u64, "disk_bytes": 1_369_000_000u64,
+        "source": {"name": "Hugging Face, LiquidAI/LFM3-Omni-2B-GGUF (Liquid AI)", "url": "https://huggingface.co/x"},
+        "license": {"name": "LFM Open License v1.0", "url": "https://huggingface.co/x/LICENSE",
+            "summary": "You may use, change and share the model for free. Commercial use is licensed only while your organisation's annual revenue is below US$ 10 million; above that you need a licence from Liquid AI. Read the full text before you agree."}
+    });
+    let state = |state: &str, done: u64, err: Option<&str>| {
+        ModelState::parse(&serde_json::json!({
+            "state": state, "offer": offer, "installed": null,
+            "error": err.map(|c| serde_json::json!({"code": c, "message": "x"})),
+            "progress": {"done_bytes": done, "total_bytes": 1_369_000_000u64}
+        }))
+    };
+    let scene = |r: &mut Rig, st: &ModelState, n: Option<&str>| build_setup(&mut r.m, st, n, W, H);
+    let offer_scene = scene(&mut r, &state("none", 0, None), None);
+    save(&r.render(&offer_scene), "model-offer.png");
+    let actions: Vec<_> = offer_scene.hits.iter().map(|(_, a)| *a).collect();
+    use glassine_assistant_app::scene::Action;
+    assert!(actions.contains(&Action::ModelDownload) && actions.contains(&Action::ModelLicense));
+    let a = scene(&mut r, &state("downloading", 212_000_000, None), None);
+    let b = scene(&mut r, &state("downloading", 431_000_000, None), None);
+    save(&r.render(&b), "model-downloading.png");
+    assert!(b.hits.iter().any(|(_, x)| *x == Action::ModelStop));
+    assert!(!b.hits.iter().any(|(_, x)| *x == Action::ModelDownload));
+    let failed =
+        scene(&mut r, &state("failed", 0, Some("no-connection")), Some("The licence could not be opened here."));
+    save(&r.render(&failed), "model-failed.png");
+    assert!(failed.hits.iter().any(|(_, x)| *x == Action::ModelDownload));
+    // the progress step touches the bar and the numbers, a small part of the window
+    let dmg = damage(&a, &b);
+    assert!(!dmg.is_empty());
+    let area: f64 = dmg.iter().map(|d| d.w * d.h).sum();
+    assert!(area < 0.15 * W * H, "the progress redrew {:.0} % of the window", 100.0 * area / (W * H));
+    // drawing only the damage gives the picture of drawing it all
+    let mut inc = r.render(&a);
+    r.draw(&inc, &b, &dmg);
+    let mut full = r.render(&b);
+    assert!(pixels(&mut inc) == pixels(&mut full), "the incremental picture differs from the full one");
+}

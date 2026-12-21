@@ -1,6 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-or-later
-# Builds the assistant app for aarch64 musl (Alpine 3.24, a tablet) in the dev image, without
+# Builds the assistant app, service and command line client for aarch64 musl (Alpine 3.24, a tablet) in the dev image, without
 # emulation: an aarch64 Alpine sysroot made with apk, libglassine-ui built into it by clang, the
 # app linked by clang and lld against it. The binary links the tablet's own cairo, pango,
 # libpipewire and libglassine-ui dynamically. Run inside the image as root (`make docker-aarch64` does):
@@ -43,7 +43,11 @@ EOW
 chmod +x /usr/local/bin/rustc-host-dynamic
 export RUSTC_WRAPPER=/usr/local/bin/rustc-host-dynamic
 export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=aarch64-cc CC_aarch64_unknown_linux_musl=aarch64-cc
-CARGO_TARGET_DIR=/tmp/cross-target cargo build --release --locked --target aarch64-unknown-linux-musl -p glassine-assistant-app
-install -Dm755 /tmp/cross-target/aarch64-unknown-linux-musl/release/glassine-assistant-app "$OUT/glassine-assistant-app"
+CARGO_TARGET_DIR=/tmp/cross-target cargo build --release --locked --target aarch64-unknown-linux-musl \
+    -p glassine-assistant-app -p glassine-assistant-service -p glassine-assistant-client
+for b in glassine-assistant-app glassine-assistant-service glassine-assistant; do
+    install -Dm755 /tmp/cross-target/aarch64-unknown-linux-musl/release/$b "$OUT/$b"
+done
+install -Dm644 data/models.json "$OUT/models.json"
 install -Dm644 data/org.glassine.Assistant.desktop "$OUT/org.glassine.Assistant.desktop"
-llvm-readelf -d "$OUT/glassine-assistant-app" | sed -n 's/.*Shared library: \[\(.*\)\]/needs \1/p'
+llvm-readelf -d "$OUT/glassine-assistant-app" "$OUT/glassine-assistant-service" | sed -n 's/.*Shared library: \[\(.*\)\]/needs \1/p'

@@ -75,6 +75,12 @@ pub enum Msg {
     Picked(crate::portal::Pick),
     /// the sound could not be played (words for the person)
     SoundFailed(String),
+    /// what the service says about the model installation (spec 002 Scenario 7)
+    Model(crate::model::ModelState),
+    /// the person's tap on Download or Stop could not be carried out (words for the person)
+    ModelFailed(&'static str),
+    /// the licence text was (not) opened
+    LicenseOpened(bool),
 }
 
 /// The code of a failure the app itself found: the recording had no words in it.
