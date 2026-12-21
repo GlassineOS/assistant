@@ -158,6 +158,27 @@ every row. Times per frame, in ms:
   in the kernel yet (a kernel task). Unlocking it should help text and speech; we will
   measure.
 
+## 9. Higher CPU clocks, multi-token kernels (2026-12-21)
+
+The tablet's kernel now runs the CPUs' top steps (fast cores 1804.8 MHz, slow cores 1612.8,
+was 1401.6 for both) at the manufacturer's voltages, with throttling at 70 °C. Packed model M,
+8 threads, tokens per second:
+
+| CPU clock | 2-bit kernels | 1 token | 2 tokens | 4 tokens | Generate 32 |
+|---|---|---|---|---|---|
+| 1.4 GHz | 4-row (current) | 8.26 | 10.05 | 17.74 | 7.92 |
+| 1.4 GHz | 16-row (new) | 8.13 | 12.25 | 16.75 | – |
+| 1.8 GHz | 4-row (current) | 9.74 | 12.29 | 20.56 | 8.54 |
+| 1.8 GHz | 16-row (new) | 8.69 | 14.60 | 18.83 | – |
+
+- The higher clock: one token 121 → 103 ms, generation +8 %, two tokens 199 → 163 ms.
+- **Memory bandwidth does not rise above 1.4 GHz** (8.0 GB/s at both): from there the
+  memory is the limit for reading. The gain comes from compute (the multi-token steps are
+  bound by multiplications, not by reading).
+- The new 16-row weight layout makes two tokens faster (163 → 137 ms) but one and four
+  tokens slower. A weight layout is chosen once per matrix, so it can't change per call.
+  **Decision:** keep the 4-row layout and add 2- and 3-token kernels to it (in progress).
+
 ## Open
 
 - **Next for the training data:** a clean image set (charts and documents we render
