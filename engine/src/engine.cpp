@@ -13,6 +13,7 @@
 #include "log.h"
 #include "mtmd-helper.h"
 #include "mtmd.h"
+#include "ngram-map.h"
 #include "sampling.h"
 
 #include <algorithm>
@@ -147,6 +148,10 @@ struct Request {
     std::string reply, held, tagbuf;
     bool at_start = true;
     int n_gen = 0;
+    // drafting (n-gram over the request's own tokens; only fix and rewrite, text only)
+    bool draft = false;
+    std::vector<llama_token> hist;    // the prompt and the tokens decoded so far, not the pending one
+    int n_drafted = 0, n_accepted = 0;
     size_t chars_out = 0, max_chars = 0;
     double gen_ms = 0;
     std::string reason = "finished";
@@ -346,9 +351,19 @@ struct EngineImpl {
         cp.n_threads = mf.threads;
         cp.n_threads_batch = mf.threads;
         cp.kv_unified = false;
+        // drafting for fix and rewrite: the recurrent layers keep snapshots to roll back a rejected draft
+        draft_ok = !std::getenv("GLASSINE_ENGINE_NO_DRAFT");
+        if (draft_ok) { cp.n_rs_seq = DRAFT_MAX; }
         cp.embeddings = !mf.speech_out.empty() && mf.speech_mixed;  // the speech of a mixed answer is made from the hidden states of this context
         lctx = llama_init_from_model(model, cp);
         if (!lctx) { return err_reply(id, "out-of-memory", "no context"); }
+        if (draft_ok) {
+            // a rejected draft is cut out of the sequence: the context must be able to do that
+            const auto rm = common_context_can_seq_rm(lctx);
+            draft_ok = rm == COMMON_CONTEXT_SEQ_RM_TYPE_PART || rm == COMMON_CONTEXT_SEQ_RM_TYPE_RS;
+            llama_memory_clear(llama_get_memory(lctx), true);
+            VLOG("drafting for fix and rewrite: %s", draft_ok ? "on" : "off (the context cannot drop tokens)");
+        }
         // without a pool ggml starts and joins its threads on every graph compute (a token, a frame);
         // one pool kept for the engine's life, like llama-cli and llama-tts keep theirs
         if (mf.threadpool) {
@@ -674,6 +689,9 @@ struct EngineImpl {
     }
 
     // the manifest's "sampling": penalties first, then the filters, then greedy or a seeded draw
+    static constexpr int DRAFT_MAX = 3;   // tokens drafted per step (the m of the n-gram)
+    bool draft_ok = false;
+
     common_params_sampling text_sampling() const {
         const Manifest::Sampling & m = mf.sampling;
         common_params_sampling sp;
@@ -903,6 +921,13 @@ struct EngineImpl {
         r->full_prompt = full;
         r->n_prompt_tokens = (int) n_new;
 
+        if (draft_ok && !mc && !r->mixed && r->cap == "transform") {
+            const std::string t = r->options.value("transformation", std::string());
+            if (t == "fix" || t == "rewrite") {
+                r->draft = true;
+                r->hist = toks;
+            }
+        }
         llama_pos n_past = sl.n_past;
         if (mc) {
             llama_pos np = n_past;
@@ -1238,6 +1263,7 @@ struct EngineImpl {
         }
         reqs.erase(r->id);
         VLOG("%s done: %d tokens in %.0f ms", r->id.c_str(), r->n_gen, r->gen_ms);
+        if (r->draft) { VLOG("%s drafted %d tokens, %d accepted", r->id.c_str(), r->n_drafted, r->n_accepted); }
     }
 
     json fail(int64_t id, std::shared_ptr<Request> r, const EngineError & e) {
@@ -1320,17 +1346,55 @@ struct EngineImpl {
                     { std::string added; text_token(*r, t, pieces, added, done, reason); }
                     if (done) { break; }
                     // the token is in the sequence before the next one is sampled
+                    llama_tokens dr;
+                    if (r->draft) {
+                        common_ngram_simple_config cfg = {3, DRAFT_MAX};
+                        dr = common_ngram_simple_draft(cfg, r->hist, t);
+                        const int room_n = std::min(mf.max_new_tokens - r->n_gen - 1, mf.context_tokens - 3 - (int) sl.n_past);
+                        if ((int) dr.size() > room_n) { dr.resize(std::max(0, room_n)); }
+                    }
                     common_batch b(lctx);
                     b.add(t, sl.n_past, r->slot, true);
+                    for (size_t k = 0; k < dr.size(); k++) { b.add(dr[k], sl.n_past + 1 + (llama_pos) k, r->slot, true); }
                     if (llama_process(lctx, LLAMA_PROCESS_TYPE_DECODE, b.get()) != 0) {
                         r->gen_ms += ms_since(tg);
                         return fail(id, r, {"failed", "decoding failed"});
                     }
+                    const llama_pos pos0 = sl.n_past;
                     sl.n_past++;
                     r->n_gen++;
                     n++;
-                    r->pending = common_sampler_sample(r->smpl, lctx, -1);
-                    common_sampler_accept(r->smpl, r->pending, true);
+                    if (r->draft) { r->hist.push_back(t); }
+                    if (dr.empty()) {
+                        r->pending = common_sampler_sample(r->smpl, lctx, -1);
+                        common_sampler_accept(r->smpl, r->pending, true);
+                    } else {
+                        // the sampler checks the draft token by token: what it would have sampled itself is
+                        // kept, the first token that differs is the new pending one
+                        llama_tokens ids = common_sampler_sample_and_accept_n(r->smpl, lctx, dr);
+                        r->n_drafted += (int) dr.size();
+                        r->n_accepted += (int) ids.size() - 1;
+                        // the accepted draft tokens are in the sequence already; they go out as the loop would
+                        // send them (end, length, stop), the rest is cut from the sequence
+                        for (size_t k = 0; k + 1 < ids.size() && !done; k++) {
+                            const llama_token a = ids[k];
+                            if (llama_vocab_is_eog(vocab, a)) { done = true; break; }
+                            if (r->n_gen >= mf.max_new_tokens || sl.n_past + 1 >= mf.context_tokens) { done = true; reason = "length"; break; }
+                            { std::string added; text_token(*r, a, pieces, added, done, reason); }
+                            if (done) { break; }
+                            sl.n_past++;
+                            r->n_gen++;
+                            n++;
+                            r->hist.push_back(a);
+                        }
+                        if (sl.n_past < pos0 + 1 + (llama_pos) dr.size() &&
+                            !llama_memory_seq_rm(llama_get_memory(lctx), r->slot, sl.n_past, -1)) {
+                            r->gen_ms += ms_since(tg);
+                            return fail(id, r, {"failed", "decoding failed"});
+                        }
+                        if (done) { break; }
+                        r->pending = ids.back();
+                    }
                     if (n >= 16 || ms_since(t0) >= genbudget) { break; }
                 }
                 r->gen_ms += ms_since(tg);
