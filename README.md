@@ -59,6 +59,7 @@ paths the same way.
   the Flatpak permission, starting, memory); schema `docs/service.schema.json`, examples
   `docs/examples/`.
 - `docs/engine.md`: the line contract an engine implements (`docs/engine.schema.json`).
+- `docs/model.md`: the model log: what we changed in the model and its runtime, the measurements and the decisions.
 - `make check` (fmt, clippy, tests, and the engine's build and its no-model smoke test;
   `make docker-check` without a toolchain). `git submodule update --init` first.
 - `make engine-test GLASSINE_TEST_MODEL_DIR=DIR` runs the engine conformance test against a real
