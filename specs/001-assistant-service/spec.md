@@ -27,7 +27,9 @@ so everything it can do, another app can do too, and the interface is proven by 
 first user.
 
 Everything runs on the device. Nothing the person says, writes or shows to the assistant
-leaves it.
+leaves it. The one thing that comes in from outside is the model itself: it is too large and
+too restrictively licensed to travel with the system, so the service fetches it once, after the
+person has seen its licence and agreed (Scenario 8).
 
 ## User scenarios
 
@@ -78,6 +80,19 @@ apps used the assistant recently and for what kind of work.
 **Given** an app asks for work while it is not in front, **When** the person has not allowed it
 background use, **Then** the request is refused with a distinct answer.
 
+### Scenario 8 – The first start has no model (Priority: P1)
+
+**Given** a system on which no model is installed, **When** the person opens the assistant
+app, **Then** it shows the model on offer with its size, source and licence, and a Download
+button; **When** they confirm, **Then** the model is fetched, checked and installed while
+they watch the progress, the assistant is usable at once afterwards, and no model files
+were part of the system, its packages or its images.
+
+**Given** the connection drops or the device restarts during the download, **When** the person
+starts it again, **Then** it continues where it stopped rather than from the beginning; **Given**
+the downloaded file does not match what the catalog promises, **Then** nothing of it is installed and
+the person is told.
+
 ## Requirements
 
 ### Identity, access and privacy
@@ -99,8 +114,10 @@ background use, **Then** the request is refused with a distinct answer.
 - **FR-005**: The service keeps no record of what apps sent or received once a request or
   conversation (FR-017) ends, beyond a usage list per app (which app, when, which capability,
   how long it computed) that the person sees in Settings and can clear.
-- **FR-006**: The service never uses the network. Models, voices and everything it needs are
-  on the device.
+- **FR-006**: The service never uses the network for the person's requests: what an app or
+  the person sends, receives, says, writes or shows never leaves the device. Its only network
+  use is fetching a model the person confirmed (FR-027), which sends nothing of the person's
+  but the address of the file asked for. No telemetry, no accounts.
 - **FR-007**: An app can mark a request private; nothing of a private request is kept, not even
   in the usage list.
 - **FR-008**: One app can never see, continue, cancel or learn about another app's requests or
@@ -175,14 +192,50 @@ background use, **Then** the request is refused with a distinct answer.
 ### Power
 
 - **FR-024**: The model ships with the system only when its licence allows the system to carry
-  it in the form the service uses. Otherwise the person installs one they obtained themselves,
-  as with handwriting models (GlassineOS/handwriting spec 006): it is checked before use, and
-  the service says plainly when no usable model is installed.
+  it in the form the service uses. Otherwise the service installs it on the person's
+  confirmation from the model catalog (FR-027 to FR-034), or the person installs one they
+  obtained themselves, as with handwriting models (GlassineOS/handwriting spec 006): it is
+  checked before use, and the service says plainly when no usable model is installed.
 
 - **FR-025**: When nothing is asked, the service costs no processor time and no memory for the
   model; it does not keep the device awake.
 - **FR-026**: When the device goes to sleep, running requests pause and continue after it wakes,
   or end with a reason the app can tell apart.
+
+### Installing the model
+
+- **FR-027**: The service can install the model itself. A **model catalog** shipped with the
+  system lists the models that can be installed: for each its name, its licence (name and a
+  link to the licence text), where it comes from, the files to fetch (address, size and a
+  checksum for each), the architectures of the device it suits and what is done to the files
+  after fetching. The service offers the entry that suits the device it runs on. Further
+  catalogs can be added in a directory of the person's or of the system, which is how another
+  model is offered later; the interface (FR-028) does not change for it.
+- **FR-028**: Any app can ask the service whether a model is installed and, if not, which
+  model is on offer with what the person must see before agreeing: name, size on disk, size to
+  download, source, licence name and link. The person's own tools (as for permissions) can
+  start the installation, stop it and remove the installed model. An app that is not one of the
+  person's own tools can see the state and the offer but changes nothing.
+- **FR-029**: Installing starts only with the explicit statement that the person has seen and
+  accepted the licence of that entry. The service records the acceptance (which model, which licence
+  link, when) with the installed model and never starts a download without it.
+- **FR-030**: The installation state is always one of: no model, downloading (bytes done and
+  total), checking, installing, installed, failed (with a reason in plain words and a code a
+  program can tell apart, such as no space, no connection, checksum mismatch). Progress is
+  readable at any time; the service does not need a client to stay connected for the
+  installation to go on.
+- **FR-031**: A download can be stopped by the person and continues from where it stopped when
+  started again, also after the service or the device restarted. Before it starts the service
+  checks that the device has room for the model and says so if it has not.
+- **FR-032**: A file counts only when its checksum equals the catalog's. A file that does not
+  match is deleted, the installation fails with that reason and nothing of it becomes usable.
+- **FR-033**: The model becomes usable all at once: either the previous state (no model, or the
+  previous model) is unchanged or the new model is complete and described. An interrupted
+  installation, at any point, never leaves something that looks installed but is not.
+- **FR-034**: Machine-specific values of the model's description, such as the number of
+  compute threads, come from the device the model is installed on, not from the catalog.
+  Removing the model frees all its space and leaves the catalog and the person's other data
+  alone. The model files are never part of the repository, the packages or the system images.
 
 ## Key entities
 
@@ -194,6 +247,10 @@ background use, **Then** the request is refused with a distinct answer.
 - **Conversation**: an app's sequence of turns the service keeps ready while it is open (FR-017).
 - **Permission**: per app, use and background, each allowed, refused or never asked (FR-003).
 - **Usage entry**: which app used which capability, when and for how long (FR-005).
+- **Catalog entry**: a model that can be installed, with licence, files, checksums and the
+  devices it suits (FR-027).
+- **Installation**: the state of fetching, checking and installing one catalog entry, and its
+  record of the licence acceptance (FR-029, FR-030).
 
 ## Contracts
 
@@ -205,6 +262,8 @@ background use, **Then** the request is refused with a distinct answer.
 | Permissions and usage page | consumed by the shell's settings app | — | shell specs |
 | Dictation key and selection actions | consumers: the keyboard and the shell | — | their own specs |
 | Audio output and input | consumed (the person's audio session) | — | — |
+| Model catalog (entries, files, checksums, licence) | owned | new, version 1 | this spec; format and examples in this repository |
+| Model downloads (HTTPS) | consumed (the model's upstream host) | — | — |
 
 ## Device scope and risk
 
@@ -230,7 +289,16 @@ Host level:
   loaded;
 - after the idle time the model's memory is returned;
 - a private request leaves no usage entry;
-- the schema validates every example in the documentation.
+- the schema validates every example in the documentation;
+- with no model installed, the state says so and names the offer for the device's architecture;
+  starting without the licence statement is refused; with it, a model served by a local test
+  host is fetched, checked and installed, and a request is then answered by the engine;
+- a download stopped half way, or cut off, continues from the byte where it stopped; a file
+  whose checksum differs installs nothing and leaves no partial file behind; a full disk is
+  reported before the download starts;
+- a sandboxed app can read the state and the offer but can neither start, stop nor remove;
+- splitting the multimodal projector file of the catalog's model into its three parts gives
+  exactly the files the engine takes (byte for byte against a reference split).
 
 Product level: in the images acceptance suite, the person dictates a sentence with the keyboard
 while the assistant app answers a question; the dictation appears first and the answer
@@ -238,7 +306,8 @@ completes.
 
 ## Out of scope
 
-- Network access, remote models, accounts.
+- Network access other than fetching a confirmed model (FR-006), remote models, accounts.
+- Updating an installed model automatically, or choosing among several models in the app.
 - The assistant acting on the system on the person's behalf (opening apps, changing settings,
   sending messages).
 - Reading the screen, the camera, files or other apps' data by itself: an app passes what it
@@ -261,3 +330,5 @@ completes.
 - **SC-005**: While the service computes in the background, pen ink appears as fast as with the
   service idle, judged by feel on the device.
 - **SC-006**: Idle, the service adds no measurable power draw.
+- **SC-009**: From the first start without a model to the first answer, the person needs no tool
+  but the assistant app: one confirmation, then waiting for the download.

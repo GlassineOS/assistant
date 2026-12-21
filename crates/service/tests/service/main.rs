@@ -12,6 +12,7 @@ mod access;
 mod engine;
 mod harness;
 mod memory;
+mod model;
 mod scheduling;
 mod schema;
 

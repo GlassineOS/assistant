@@ -414,6 +414,51 @@ impl Client {
         self.call("usage.clear", json!({"app": app}))?;
         Ok(())
     }
+
+    /// The state of the model installation (FR-028, FR-030), for any app: `state` (`none`,
+    /// `downloading`, `verifying`, `installing`, `installed`, `failed`), the `offer` for this
+    /// device (name, sizes, source, licence), the `installed` model, `progress` while it works
+    /// (`done_bytes`, `total_bytes`) and the `error` (`code`, `message`) of a failure. It works
+    /// without a model and does not start the engine.
+    pub fn model_state(&mut self) -> Result<Value> {
+        self.call("model.state", json!({}))
+    }
+
+    /// Every model on offer for this device, the suggested one first.
+    pub fn model_catalog(&mut self) -> Result<Value> {
+        self.call("model.catalog", json!({}))
+    }
+
+    /// The person's own tools only (unsandboxed callers): starts the installation of `model` (the
+    /// one on offer when `None`). `accept_license` must be true, and means the person has seen
+    /// and accepted the licence of the offer; `license_url` is the licence address that was shown
+    /// (the service refuses when the offer changed meanwhile). Returns the state.
+    pub fn model_install(
+        &mut self,
+        model: Option<&str>,
+        accept_license: bool,
+        license_url: Option<&str>,
+    ) -> Result<Value> {
+        let mut p = json!({"accept_license": accept_license});
+        if let Some(m) = model {
+            p["model"] = json!(m);
+        }
+        if let Some(u) = license_url {
+            p["license_url"] = json!(u);
+        }
+        self.call("model.install", p)
+    }
+
+    /// The person's own tools only: stops the installation (what was fetched stays for the next start).
+    pub fn model_cancel(&mut self) -> Result<Value> {
+        self.call("model.cancel", json!({}))
+    }
+
+    /// The person's own tools only: removes the model the service installed, and everything
+    /// fetched for an installation.
+    pub fn model_remove(&mut self) -> Result<Value> {
+        self.call("model.remove", json!({}))
+    }
 }
 
 /// The pieces of one request. Each item is a piece (`kind`, `index`, ...); `state` events

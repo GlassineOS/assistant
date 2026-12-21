@@ -115,16 +115,16 @@ the model's package. The front reads exactly one thing from it: `memory_bytes`, 
 needed to hold the model (FR-022). It also says whether a model is installed at all: no readable
 manifest means the service answers every request with `no-model` (FR-024). The engine reads the
 rest of it; the fields of the real engine are below. The model's files are not part of this
-repository and not of the service: the package that installs the model writes the manifest.
+repository: the service installs the model from the catalog and writes the manifest
+(`docs/model-install.md`), or the person places a model and its manifest by hand.
 
 ## The real engine (`glassine-assistant-engine`)
 
 The program in `engine/` implements this contract on llama.cpp (the GlassineOS fork, libllama
 and libmtmd, linked statically) for the LFM3-Omni model family. It finds its manifest through
 `--manifest PATH`, else the environment variable `GLASSINE_ASSISTANT_MODEL_MANIFEST`, else
-`/usr/share/glassine/assistant/model.json` (the front's `model_manifest` should be the same
-file: the service passes nothing to the engine, so a non-default path goes into
-`engine_command` as `--manifest`). `--threads N` overrides the manifest's `threads`;
+`/usr/share/glassine/assistant/model.json`. The service puts the manifest it goes by in that
+variable, so the two read the same file. `--threads N` overrides the manifest's `threads`;
 `--verbose` (or `GLASSINE_ENGINE_VERBOSE=1`) writes timings (numbers, never content) to stderr.
 
 **Builds.** The default is one static program (`make engine`, the tablet's `engine-aarch64`).

@@ -41,6 +41,7 @@ pub struct Setup {
     memory_bytes: u64,
     mem_available: u64,
     manifest: bool,
+    installable: bool,
 }
 
 impl Setup {
@@ -53,6 +54,7 @@ impl Setup {
             memory_bytes: GB,
             mem_available: 8 * GB,
             manifest: true,
+            installable: false,
         }
     }
     pub fn engine(mut self, args: &[&str]) -> Setup {
@@ -84,6 +86,13 @@ impl Setup {
     }
     pub fn no_model(mut self) -> Setup {
         self.manifest = false;
+        self
+    }
+    /// No model, and the service installs one into `models/` of the test's directory from the
+    /// catalog the test writes with [`Env::write_catalog`] (the architecture `testarch`).
+    pub fn installable(mut self) -> Setup {
+        self.manifest = false;
+        self.installable = true;
         self
     }
 
@@ -133,6 +142,13 @@ impl Setup {
             "proc_root": proc,
             "test_sockets": test_sockets,
         });
+        if self.installable {
+            cfg["model_manifest"] = json!(dir.join("models/model.json"));
+            cfg["catalog_files"] = json!([dir.join("models.json")]);
+            cfg["catalog_dirs"] = json!([]);
+            cfg["catalog_arch"] = json!("testarch");
+            cfg["cpu_sysfs"] = json!(dir.join("no-cpu"));
+        }
         for (k, v) in self.config {
             cfg[k] = v;
         }
@@ -238,6 +254,10 @@ impl Env {
     /// Has the service process left (it does after `service_idle_seconds` with nothing to do)?
     pub fn service_exited(&mut self) -> bool {
         self.child.as_mut().map_or(true, |c| matches!(c.try_wait(), Ok(Some(_))))
+    }
+
+    pub fn write_catalog(&self, catalog: Value) {
+        fs::write(self.dir.join("models.json"), catalog.to_string()).unwrap();
     }
 
     pub fn permissions_file(&self) -> PathBuf {

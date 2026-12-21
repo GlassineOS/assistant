@@ -1,0 +1,419 @@
+{
+  "title": "Installing the model: the offer, the person's confirmation, progress, a failure and its retry (the person's own tools; any app can read the state)",
+  "lines": [
+    {
+      "from": "app",
+      "line": {
+        "id": 1,
+        "method": "model.state",
+        "params": {}
+      }
+    },
+    {
+      "from": "service",
+      "line": {
+        "id": 1,
+        "result": {
+          "state": "none",
+          "installed": null,
+          "offer": {
+            "id": "lfm3-omni-2b-q4",
+            "name": "LFM3-Omni 2B (4-bit, Q4_0)",
+            "download_bytes": 1320194464,
+            "disk_bytes": 1320194464,
+            "source": {
+              "name": "Hugging Face, LiquidAI/LFM3-Omni-2B-GGUF (Liquid AI)",
+              "url": "https://huggingface.co/LiquidAI/LFM3-Omni-2B-GGUF"
+            },
+            "license": {
+              "name": "LFM Open License v1.0",
+              "url": "https://huggingface.co/LiquidAI/LFM3-Omni-2B-GGUF/resolve/d508b88f08a5b4286f2d2805a6a8d69a0ff44c72/LICENSE",
+              "summary": "You may use, change and share the model for free. Commercial use is licensed only while your organisation's annual revenue is below US$ 10 million. Read the full text before you agree."
+            }
+          },
+          "error": null
+        }
+      }
+    },
+    {
+      "from": "app",
+      "line": {
+        "id": 2,
+        "method": "model.catalog",
+        "params": {}
+      }
+    },
+    {
+      "from": "service",
+      "line": {
+        "id": 2,
+        "result": {
+          "models": [
+            {
+              "id": "lfm3-omni-2b-q4",
+              "name": "LFM3-Omni 2B (4-bit, Q4_0)",
+              "download_bytes": 1320194464,
+              "disk_bytes": 1320194464,
+              "source": {
+                "name": "Hugging Face, LiquidAI/LFM3-Omni-2B-GGUF (Liquid AI)",
+                "url": "https://huggingface.co/LiquidAI/LFM3-Omni-2B-GGUF"
+              },
+              "license": {
+                "name": "LFM Open License v1.0",
+                "url": "https://huggingface.co/LiquidAI/LFM3-Omni-2B-GGUF/resolve/d508b88f08a5b4286f2d2805a6a8d69a0ff44c72/LICENSE",
+                "summary": "You may use, change and share the model for free. Commercial use is licensed only while your organisation's annual revenue is below US$ 10 million. Read the full text before you agree."
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "from": "app",
+      "line": {
+        "id": 3,
+        "method": "model.install",
+        "params": {
+          "model": "lfm3-omni-2b-q4",
+          "accept_license": true,
+          "license_url": "https://huggingface.co/LiquidAI/LFM3-Omni-2B-GGUF/resolve/d508b88f08a5b4286f2d2805a6a8d69a0ff44c72/LICENSE"
+        }
+      }
+    },
+    {
+      "from": "service",
+      "line": {
+        "id": 3,
+        "result": {
+          "state": "downloading",
+          "installed": null,
+          "offer": {
+            "id": "lfm3-omni-2b-q4",
+            "name": "LFM3-Omni 2B (4-bit, Q4_0)",
+            "download_bytes": 1320194464,
+            "disk_bytes": 1320194464,
+            "source": {
+              "name": "Hugging Face, LiquidAI/LFM3-Omni-2B-GGUF (Liquid AI)",
+              "url": "https://huggingface.co/LiquidAI/LFM3-Omni-2B-GGUF"
+            },
+            "license": {
+              "name": "LFM Open License v1.0",
+              "url": "https://huggingface.co/LiquidAI/LFM3-Omni-2B-GGUF/resolve/d508b88f08a5b4286f2d2805a6a8d69a0ff44c72/LICENSE",
+              "summary": "You may use, change and share the model for free. Commercial use is licensed only while your organisation's annual revenue is below US$ 10 million. Read the full text before you agree."
+            }
+          },
+          "error": null,
+          "progress": {
+            "model": "lfm3-omni-2b-q4",
+            "name": "LFM3-Omni 2B (4-bit, Q4_0)",
+            "file": "text.gguf",
+            "done_bytes": 0,
+            "total_bytes": 1320194464
+          }
+        }
+      }
+    },
+    {
+      "from": "app",
+      "line": {
+        "id": 4,
+        "method": "model.state",
+        "params": {}
+      }
+    },
+    {
+      "from": "service",
+      "line": {
+        "id": 4,
+        "result": {
+          "state": "downloading",
+          "installed": null,
+          "offer": {
+            "id": "lfm3-omni-2b-q4",
+            "name": "LFM3-Omni 2B (4-bit, Q4_0)",
+            "download_bytes": 1320194464,
+            "disk_bytes": 1320194464,
+            "source": {
+              "name": "Hugging Face, LiquidAI/LFM3-Omni-2B-GGUF (Liquid AI)",
+              "url": "https://huggingface.co/LiquidAI/LFM3-Omni-2B-GGUF"
+            },
+            "license": {
+              "name": "LFM Open License v1.0",
+              "url": "https://huggingface.co/LiquidAI/LFM3-Omni-2B-GGUF/resolve/d508b88f08a5b4286f2d2805a6a8d69a0ff44c72/LICENSE",
+              "summary": "You may use, change and share the model for free. Commercial use is licensed only while your organisation's annual revenue is below US$ 10 million. Read the full text before you agree."
+            }
+          },
+          "error": null,
+          "progress": {
+            "model": "lfm3-omni-2b-q4",
+            "name": "LFM3-Omni 2B (4-bit, Q4_0)",
+            "file": "text.gguf",
+            "done_bytes": 412000000,
+            "total_bytes": 1320194464
+          }
+        }
+      }
+    },
+    {
+      "from": "app",
+      "line": {
+        "id": 5,
+        "method": "model.cancel",
+        "params": {}
+      }
+    },
+    {
+      "from": "service",
+      "line": {
+        "id": 5,
+        "result": {
+          "state": "downloading",
+          "installed": null,
+          "offer": {
+            "id": "lfm3-omni-2b-q4",
+            "name": "LFM3-Omni 2B (4-bit, Q4_0)",
+            "download_bytes": 1320194464,
+            "disk_bytes": 1320194464,
+            "source": {
+              "name": "Hugging Face, LiquidAI/LFM3-Omni-2B-GGUF (Liquid AI)",
+              "url": "https://huggingface.co/LiquidAI/LFM3-Omni-2B-GGUF"
+            },
+            "license": {
+              "name": "LFM Open License v1.0",
+              "url": "https://huggingface.co/LiquidAI/LFM3-Omni-2B-GGUF/resolve/d508b88f08a5b4286f2d2805a6a8d69a0ff44c72/LICENSE",
+              "summary": "You may use, change and share the model for free. Commercial use is licensed only while your organisation's annual revenue is below US$ 10 million. Read the full text before you agree."
+            }
+          },
+          "error": null,
+          "progress": {
+            "model": "lfm3-omni-2b-q4",
+            "name": "LFM3-Omni 2B (4-bit, Q4_0)",
+            "file": "text.gguf",
+            "done_bytes": 433000000,
+            "total_bytes": 1320194464
+          }
+        }
+      }
+    },
+    {
+      "from": "app",
+      "line": {
+        "id": 6,
+        "method": "model.state",
+        "params": {}
+      }
+    },
+    {
+      "from": "service",
+      "line": {
+        "id": 6,
+        "result": {
+          "state": "failed",
+          "installed": null,
+          "offer": {
+            "id": "lfm3-omni-2b-q4",
+            "name": "LFM3-Omni 2B (4-bit, Q4_0)",
+            "download_bytes": 1320194464,
+            "disk_bytes": 1320194464,
+            "source": {
+              "name": "Hugging Face, LiquidAI/LFM3-Omni-2B-GGUF (Liquid AI)",
+              "url": "https://huggingface.co/LiquidAI/LFM3-Omni-2B-GGUF"
+            },
+            "license": {
+              "name": "LFM Open License v1.0",
+              "url": "https://huggingface.co/LiquidAI/LFM3-Omni-2B-GGUF/resolve/d508b88f08a5b4286f2d2805a6a8d69a0ff44c72/LICENSE",
+              "summary": "You may use, change and share the model for free. Commercial use is licensed only while your organisation's annual revenue is below US$ 10 million. Read the full text before you agree."
+            }
+          },
+          "error": {
+            "code": "no-connection",
+            "message": "The download keeps failing (connection reset)."
+          }
+        }
+      }
+    },
+    {
+      "from": "app",
+      "line": {
+        "id": 7,
+        "method": "model.install",
+        "params": {
+          "accept_license": true
+        }
+      }
+    },
+    {
+      "from": "service",
+      "line": {
+        "id": 7,
+        "result": {
+          "state": "downloading",
+          "installed": null,
+          "offer": {
+            "id": "lfm3-omni-2b-q4",
+            "name": "LFM3-Omni 2B (4-bit, Q4_0)",
+            "download_bytes": 1320194464,
+            "disk_bytes": 1320194464,
+            "source": {
+              "name": "Hugging Face, LiquidAI/LFM3-Omni-2B-GGUF (Liquid AI)",
+              "url": "https://huggingface.co/LiquidAI/LFM3-Omni-2B-GGUF"
+            },
+            "license": {
+              "name": "LFM Open License v1.0",
+              "url": "https://huggingface.co/LiquidAI/LFM3-Omni-2B-GGUF/resolve/d508b88f08a5b4286f2d2805a6a8d69a0ff44c72/LICENSE",
+              "summary": "You may use, change and share the model for free. Commercial use is licensed only while your organisation's annual revenue is below US$ 10 million. Read the full text before you agree."
+            }
+          },
+          "error": null,
+          "progress": {
+            "model": "lfm3-omni-2b-q4",
+            "name": "LFM3-Omni 2B (4-bit, Q4_0)",
+            "file": "text.gguf",
+            "done_bytes": 433000000,
+            "total_bytes": 1320194464
+          }
+        }
+      }
+    },
+    {
+      "from": "app",
+      "line": {
+        "id": 8,
+        "method": "model.state",
+        "params": {}
+      }
+    },
+    {
+      "from": "service",
+      "line": {
+        "id": 8,
+        "result": {
+          "state": "installing",
+          "installed": null,
+          "offer": {
+            "id": "lfm3-omni-2b-q4",
+            "name": "LFM3-Omni 2B (4-bit, Q4_0)",
+            "download_bytes": 1320194464,
+            "disk_bytes": 1320194464,
+            "source": {
+              "name": "Hugging Face, LiquidAI/LFM3-Omni-2B-GGUF (Liquid AI)",
+              "url": "https://huggingface.co/LiquidAI/LFM3-Omni-2B-GGUF"
+            },
+            "license": {
+              "name": "LFM Open License v1.0",
+              "url": "https://huggingface.co/LiquidAI/LFM3-Omni-2B-GGUF/resolve/d508b88f08a5b4286f2d2805a6a8d69a0ff44c72/LICENSE",
+              "summary": "You may use, change and share the model for free. Commercial use is licensed only while your organisation's annual revenue is below US$ 10 million. Read the full text before you agree."
+            }
+          },
+          "error": null,
+          "progress": {
+            "model": "lfm3-omni-2b-q4",
+            "name": "LFM3-Omni 2B (4-bit, Q4_0)",
+            "file": "mmproj.gguf",
+            "done_bytes": 1320194464,
+            "total_bytes": 1320194464
+          }
+        }
+      }
+    },
+    {
+      "from": "app",
+      "line": {
+        "id": 9,
+        "method": "model.state",
+        "params": {}
+      }
+    },
+    {
+      "from": "service",
+      "line": {
+        "id": 9,
+        "result": {
+          "state": "installed",
+          "installed": {
+            "id": "lfm3-omni-2b-q4",
+            "name": "LFM3-Omni 2B (4-bit, Q4_0)",
+            "by_service": true,
+            "disk_bytes": 1320040000,
+            "license": {
+              "name": "LFM Open License v1.0",
+              "url": "https://huggingface.co/LiquidAI/LFM3-Omni-2B-GGUF/resolve/d508b88f08a5b4286f2d2805a6a8d69a0ff44c72/LICENSE",
+              "accepted": true,
+              "accepted_at": 1766340000
+            }
+          },
+          "offer": {
+            "id": "lfm3-omni-2b-q4",
+            "name": "LFM3-Omni 2B (4-bit, Q4_0)",
+            "download_bytes": 1320194464,
+            "disk_bytes": 1320194464,
+            "source": {
+              "name": "Hugging Face, LiquidAI/LFM3-Omni-2B-GGUF (Liquid AI)",
+              "url": "https://huggingface.co/LiquidAI/LFM3-Omni-2B-GGUF"
+            },
+            "license": {
+              "name": "LFM Open License v1.0",
+              "url": "https://huggingface.co/LiquidAI/LFM3-Omni-2B-GGUF/resolve/d508b88f08a5b4286f2d2805a6a8d69a0ff44c72/LICENSE",
+              "summary": "You may use, change and share the model for free. Commercial use is licensed only while your organisation's annual revenue is below US$ 10 million. Read the full text before you agree."
+            }
+          },
+          "error": null
+        }
+      }
+    },
+    {
+      "from": "app",
+      "line": {
+        "id": 10,
+        "method": "model.install",
+        "params": {
+          "accept_license": false
+        }
+      }
+    },
+    {
+      "from": "service",
+      "line": {
+        "id": 10,
+        "error": {
+          "code": "bad-request",
+          "message": "accept_license: true is needed; the person must have seen and accepted the licence"
+        }
+      }
+    },
+    {
+      "from": "app",
+      "line": {
+        "id": 11,
+        "method": "model.remove",
+        "params": {}
+      }
+    },
+    {
+      "from": "service",
+      "line": {
+        "id": 11,
+        "result": {
+          "state": "none",
+          "installed": null,
+          "offer": {
+            "id": "lfm3-omni-2b-q4",
+            "name": "LFM3-Omni 2B (4-bit, Q4_0)",
+            "download_bytes": 1320194464,
+            "disk_bytes": 1320194464,
+            "source": {
+              "name": "Hugging Face, LiquidAI/LFM3-Omni-2B-GGUF (Liquid AI)",
+              "url": "https://huggingface.co/LiquidAI/LFM3-Omni-2B-GGUF"
+            },
+            "license": {
+              "name": "LFM Open License v1.0",
+              "url": "https://huggingface.co/LiquidAI/LFM3-Omni-2B-GGUF/resolve/d508b88f08a5b4286f2d2805a6a8d69a0ff44c72/LICENSE",
+              "summary": "You may use, change and share the model for free. Commercial use is licensed only while your organisation's annual revenue is below US$ 10 million. Read the full text before you agree."
+            }
+          },
+          "error": null
+        }
+      }
+    }
+  ]
+}

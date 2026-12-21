@@ -12,6 +12,7 @@
 use crate::config::Config;
 use crate::engine::{EngineLine, EngineProc};
 use crate::ident;
+use crate::install::Installer;
 use crate::mem;
 use crate::perms::{Perms, State};
 use crate::proto::{response, ConnTx, Fail, Reply, BACKLOG, VERSION};
@@ -47,6 +48,9 @@ pub enum Msg {
     },
     Close(u64),
     Engine(u64, EngineLine),
+    /// the installed model changed (installed, removed, or an installation ended): what was
+    /// learned from the old one is stale (FR-033)
+    ModelChanged,
     Shutdown,
 }
 
@@ -163,6 +167,7 @@ pub struct Core {
     cfg: Config,
     perms: Perms,
     usage: Usage,
+    installer: Installer,
     rx: Receiver<Msg>,
     tx: Sender<Msg>,
     conns: HashMap<u64, Conn>,
@@ -209,11 +214,13 @@ impl Core {
     pub fn new(cfg: Config, rx: Receiver<Msg>, tx: Sender<Msg>) -> Core {
         let perms = Perms::new(cfg.permissions_file.clone(), cfg.system_apps_file.clone());
         let usage = Usage::new(cfg.usage_file.clone());
+        let installer = Installer::new(&cfg, tx.clone());
         let now = Instant::now();
         Core {
             cfg,
             perms,
             usage,
+            installer,
             rx,
             tx,
             conns: HashMap::new(),
@@ -296,6 +303,7 @@ impl Core {
             Msg::Bad { conn, id, fail } => self.send(conn, &response(&id, &Err(fail))),
             Msg::Close(conn) => self.close(conn),
             Msg::Engine(gen, line) => self.on_engine(gen, line),
+            Msg::ModelChanged => self.model_changed(),
             Msg::Shutdown => {}
         }
         self.pump();
@@ -307,8 +315,22 @@ impl Core {
         }
     }
 
+    /// A model was installed or removed: the engine that was started for the old state (or for
+    /// none) goes, and its `hello` is asked again with the next request (FR-021, FR-033).
+    fn model_changed(&mut self) {
+        self.last_activity = Instant::now();
+        if self.reqs.is_empty() {
+            self.release_engine();
+            self.hello = None;
+        }
+    }
+
     fn tick(&mut self) {
         let now = Instant::now();
+        // an installation going on keeps the service up, with nobody connected (FR-030)
+        if self.installer.active() {
+            self.last_activity = now;
+        }
         // an engine that overran its time is gone (docs/engine.md, Time)
         let overrun = self.engine.as_ref().and_then(|e| e.inflight.as_ref()).is_some_and(|f| now >= f.deadline);
         if overrun {
@@ -351,7 +373,17 @@ impl Core {
         // and does not keep it in memory (FR-021, FR-025)
         if !matches!(
             method.as_str(),
-            "status" | "permission.get" | "permission.set" | "permission.list" | "usage.list" | "usage.clear"
+            "status"
+                | "permission.get"
+                | "permission.set"
+                | "permission.list"
+                | "usage.list"
+                | "usage.clear"
+                | "model.state"
+                | "model.catalog"
+                | "model.install"
+                | "model.cancel"
+                | "model.remove"
         ) {
             self.last_activity = Instant::now();
             self.last_use = self.last_activity;
@@ -398,6 +430,28 @@ impl Core {
             "usage.clear" => unsandboxed_only("clear the usage list").map(|_| {
                 self.usage.clear(p.get("app").and_then(|a| a.as_str()));
                 json!({})
+            }),
+            "model.state" => Ok(self.installer.state()),
+            "model.catalog" => Ok(self.installer.catalog()),
+            "model.install" => unsandboxed_only("install a model").and_then(|_| {
+                let accept = match p.get("accept_license") {
+                    None => false,
+                    Some(v) => v.as_bool().ok_or_else(|| Fail::bad("accept_license: true or false"))?,
+                };
+                let text = |k: &str| -> Result<Option<&str>, Fail> {
+                    match p.get(k) {
+                        None | Some(Value::Null) => Ok(None),
+                        Some(v) => v.as_str().map(Some).ok_or_else(|| Fail::bad(format!("{k}: a text"))),
+                    }
+                };
+                self.installer.start(text("model")?, accept, text("license_url")?)
+            }),
+            "model.cancel" => unsandboxed_only("stop an installation").map(|_| self.installer.cancel()),
+            "model.remove" => unsandboxed_only("remove the model").and_then(|_| {
+                if !self.reqs.is_empty() {
+                    return Err(Fail::new("busy", "the assistant is working; try again when it has finished"));
+                }
+                self.installer.remove()
             }),
             "request.start" => self.start(conn, &app, front, bytes, p, None),
             "request.input" => self.input(conn, &app, p),
@@ -631,7 +685,7 @@ impl Core {
 
     /// FR-022: the model's stated need (the manifest) and a margin against what is available.
     fn memory_check(&self) -> Result<(), Fail> {
-        let manifest = std::fs::read_to_string(&self.cfg.model_manifest)
+        let manifest = std::fs::read_to_string(self.cfg.manifest_path())
             .ok()
             .and_then(|t| serde_json::from_str::<Value>(&t).ok())
             .ok_or_else(|| Fail::new("no-model", "no usable model is installed"))?;
@@ -804,7 +858,7 @@ impl Core {
     fn spawn_engine(&mut self) -> bool {
         self.starts += 1;
         let gen = self.starts;
-        match EngineProc::spawn(&self.cfg.engine_command, gen, self.tx.clone()) {
+        match EngineProc::spawn(&self.cfg.engine_command, &self.cfg.manifest_path(), gen, self.tx.clone()) {
             Ok(proc) => {
                 self.engine = Some(Eng {
                     proc,

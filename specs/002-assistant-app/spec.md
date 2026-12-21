@@ -58,6 +58,18 @@ the device.
 plain words that the assistant needs more free memory, names what would free it (closing other
 apps), and keeps the question so the person can send it again with one tap.
 
+### Scenario 7 – The first start has no model (Priority: P1)
+
+**Given** no model is installed, **When** the person opens the app, **Then** instead of the
+conversation it shows one clear screen: the name of the model on offer, how much it downloads
+and takes on the device, where it comes from, a short statement of its licence with the link
+to the full text, and a Download button that also means "I have read the licence". **When**
+they tap it, **Then** the screen shows a progress bar and the bytes done, updated about once a
+second, and a Stop button; **When** the download ends, **Then** the normal conversation
+screen replaces it with no restart. **Given** the download failed (no connection, no space,
+a file that did not match), **Then** the screen says why in plain words and offers Try again;
+a stopped or interrupted download continues from where it was.
+
 ## Requirements
 
 - **FR-001**: The app uses only the public assistant service interface (spec 001) for anything
@@ -86,7 +98,14 @@ apps), and keeps the question so the person can send it again with one tap.
   shown in plain words with what the person can do, never as an empty answer.
 - **FR-011**: The person can copy an answer, share it to another app through the system's share
   dialog, or insert it where they came from when the app was opened from another app.
-- **FR-012**: No network use, no accounts, no telemetry.
+- **FR-012**: No accounts, no telemetry. The app itself uses no network: when no model is
+  installed it asks the service to install the one on offer, and the service fetches it (spec 001,
+  FR-027 to FR-034) after the person has seen name, size, source and licence and confirmed.
+- **FR-013**: The installation screen (Scenario 7) follows the app's style, is still while
+  nothing changes (no animation, progress redrawn at most once a second, only the changed
+  part), shows the state the service reports (no model, downloading, checking, installing,
+  failed) and survives the app being closed and reopened during the download, which goes on in the
+  service.
 
 ## Key entities
 
@@ -118,7 +137,11 @@ Host level:
 - with history off, or in a private conversation, nothing is written to the person's data;
 - a deleted conversation leaves nothing on disk;
 - every service refusal maps to its plain-words message;
-- stopping an answer stops it at the service.
+- stopping an answer stops it at the service;
+- with no model installed the app shows the model offer, with the service reporting an offer;
+  confirming starts the installation through the public interface, the progress follows the
+  service's report, a failure shows its reason with Try again, and after the model is
+  installed the conversation screen appears without restarting the app.
 
 Product level: in the images acceptance suite, the person asks a spoken question, gets a written
 and spoken answer, and stops the speech; the screen shows no full-screen flash during the
@@ -128,7 +151,8 @@ answer.
 
 - The assistant acting on other apps or the system.
 - Syncing conversations between devices.
-- Choosing or installing models (the service's concern).
+- Choosing between models, updating or removing the model from the app (the first-start offer
+  of the one model the service suggests is in scope).
 
 ## Success criteria
 
@@ -136,5 +160,7 @@ answer.
   go, with the model loaded, on the slowest supported device.
 - **SC-002**: During an answer the screen shows no full-screen refresh, and redraws touch only
   the lines that changed, measured by the display's update log.
+- **SC-004**: The model offer is understandable without reading anything else: name, sizes,
+  source and licence are on the one screen, and one tap starts the download.
 - **SC-003**: The app itself, without the model, uses less memory than any other app the system
   ships with a text view.
