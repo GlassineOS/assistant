@@ -164,3 +164,20 @@ every row. Times per frame, in ms:
 - Higher CPU clocks (kernel), then measure text and speech again.
 - The attention and output layers at fewer bits (24 % and 27.5 % of the bytes read per
   token).
+
+## 8. Training data licences (2026-12-21)
+
+Checked before any publishing of our weights (the licences decision, docs 0002: a derived
+model keeps the stricter of the base model's and the training data's licences).
+
+| Source | Used for | Licence | Verdict |
+|---|---|---|---|
+| FLEURS (google/fleurs) | transcription rows, spoken sentences, run M questions | CC-BY-4.0 | ok, attribution |
+| FineWeb (en), FineWeb-2 (de) | web text rows, paragraphs for chat and run M questions | ODC-By 1.0 + Common Crawl terms | ok, attribution |
+| Answers of LFM3-Omni-2B itself, our own instructions | chat and mixed rows | LFM Open License | ok |
+| Wikipedia | tests only, not training | – | – |
+| ChartQA (HuggingFaceM4/ChartQA), 105 images | image rows | GPL-3.0; charts from Statista, Pew, OWID, OECD | **not clean** |
+| OCRBench-v2 (lmms-lab), 110 images | image rows | none given; a test benchmark built from many sources, some research-only (FUNSD, SROIE) | **not clean** |
+
+The current models (E, M) are fine on the owner's device; they are not published. Before
+publishing, retrain without the two image sources.
