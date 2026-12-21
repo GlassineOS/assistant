@@ -229,6 +229,7 @@ struct EngineImpl {
     mtmd_helper::gen_audio gen;
     mtmd_helper::gen_audio gen_mix;   // the same pipeline on the text context: answers that speak while they are written
     llama_token tok_text_end = LLAMA_TOKEN_NULL;
+    std::vector<llama_token> switch_tokens;   // the model's text/speech switching tokens: never in an answer that only writes
     playout::Calibration calib;
     common_sampler * tts_smpl = nullptr;
     const llama_vocab * vocab = nullptr;
@@ -340,6 +341,11 @@ struct EngineImpl {
         model = llama_model_load_from_file(mf.text_model.c_str(), mp);
         if (!model) { return err_reply(id, "failed", "the model did not load"); }
         vocab = llama_model_get_vocab(model);
+        switch_tokens.clear();
+        for (const char * s : {"<|mixed_start|>", "<|mixed_end|>", "<|text_start|>", "<|text_end|>"}) {
+            const std::vector<llama_token> t = common_tokenize(vocab, s, false, true);
+            if (t.size() == 1) { switch_tokens.push_back(t[0]); }
+        }
 
         n_slots = mf.max_parallel + mf.max_conversations;
         slots.assign(n_slots, Slot());
@@ -692,9 +698,14 @@ struct EngineImpl {
     static constexpr int DRAFT_MAX = 3;   // tokens drafted per step (the m of the n-gram)
     bool draft_ok = false;
 
-    common_params_sampling text_sampling() const {
+    // written only: the switching tokens are left out (a model that opens a spoken answer on its own
+    // writes a few words, then waits for speech that never comes; it would run to the length bound)
+    common_params_sampling text_sampling(bool written_only) const {
         const Manifest::Sampling & m = mf.sampling;
         common_params_sampling sp;
+        if (written_only) {
+            for (llama_token t : switch_tokens) { sp.logit_bias.push_back({t, -INFINITY}); }
+        }
         sp.temp = m.temperature;
         sp.top_k = m.temperature > 0.0f ? m.top_k : 1;
         sp.top_p = m.top_p;
@@ -890,7 +901,13 @@ struct EngineImpl {
                 // and opens the answer itself, so the model's own switching tokens come out as text and speech
                 static const std::string OPEN = "<|im_start|>assistant";
                 const size_t p = suffix.rfind(OPEN);
-                if (p == std::string::npos || p == 0) { r->mixed = false; r->gen_tail.clear(); }
+                if (p == std::string::npos || p == 0) {
+                    r->mixed = false;
+                    r->gen_tail.clear();
+                    common_sampler_free(r->smpl);
+                    common_params_sampling sp = text_sampling(true);
+                    r->smpl = common_sampler_init(model, sp);
+                }
                 else { r->gen_tail = suffix.substr(p); suffix.resize(p); }
             }
             if (mc) {
@@ -1313,7 +1330,7 @@ struct EngineImpl {
                 if (!r->conv.empty()) { slots[r->slot].conv = r->conv; }
                 else { clear_seq(r->slot); }
                 build_messages(*r);
-                common_params_sampling sp = text_sampling();
+                common_params_sampling sp = text_sampling(!r->mixed);
                 r->smpl = common_sampler_init(model, sp);
                 r->st = St::Prefill;
                 start_job(r, [this, r]() { prefill(r); });
