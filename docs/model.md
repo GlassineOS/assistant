@@ -10,7 +10,8 @@ out and images. Our derived weights stay on the device and are never published
 training data and no weights.
 
 The reference tablet: SDM636 (4 fast + 4 slow arm64 cores, ARMv8.0 NEON, no dotprod),
-4 GB RAM, CPUs capped at 1.4016 GHz, memory read about 8 GB/s. Text decoding is bound by
+4 GB RAM, fast cores up to 1804.8 MHz and slow cores up to 1612.8 MHz (since §9; 1401.6 MHz
+before), memory read about 8 GB/s. Text decoding is bound by
 memory: every weight is read once per token.
 
 ## How we test
@@ -92,8 +93,8 @@ Guess several tokens cheaply, check them in one model step.
   no dotprod), plus ~19 ms per token outside the head.
 - The real limit: checking 2 tokens costs 181 ms instead of 115 for one, because the 2-bit
   kernels do not reuse a weight read for several tokens.
-- **Decision:** drafting is off until the 2-bit kernels handle several tokens per weight read
-  (work started 2026-12-21).
+- **Decision (revised in §13):** n-gram drafting only for the `fix` and `rewrite`
+  transformations; the draft head stays off.
 
 ## 4. Speech out (2026-12-19 to 12-20)
 
@@ -135,6 +136,11 @@ sound server opened the microphone as 24-bit, and the DSP then delivered loud br
 noise (rms 3000–5800 of 32768 in a quiet room, the card itself ~50). Fixed by pinning the
 microphone to 16-bit in the images repository. Recognition improved a lot (first listening test).
 
+The microphone also vanished now and then: at boot the sound server can start before the
+card is routed; WirePlumber's first open fails and it drops the card for good. The session's
+sound start-up now restarts WirePlumber (up to 6 times) while a card exists that it does not
+list (shell #126).
+
 ## 7. Speed levers for speech (2026-12-21)
 
 Tablet, model M, one mixed answer (17 tokens, 89 frames), fixed seed, identical output in
@@ -154,9 +160,24 @@ every row. Times per frame, in ms:
   codec gains. Six threads instead of eight makes the backbone step 50 % slower: at
   1.4 GHz the backbone is partly bound by compute, not only by memory.
 - **Memory bandwidth follows the CPU clock.** Read speed is 6.3 GB/s at 1113.6 MHz and
-  8.0 GB/s at 1401.6 MHz (8 threads). The fast cores' top step (1804.8 MHz) is not enabled
-  in the kernel yet (a kernel task). Unlocking it should help text and speech; we will
-  measure.
+  8.0 GB/s at 1401.6 MHz (8 threads), and no higher above that (§9).
+
+## 8. Training data licences (2026-12-21)
+
+Checked before any publishing of our weights (the licences decision, docs 0002: a derived
+model keeps the stricter of the base model's and the training data's licences).
+
+| Source | Used for | Licence | Verdict |
+|---|---|---|---|
+| FLEURS (google/fleurs) | transcription rows, spoken sentences, run M questions | CC-BY-4.0 | ok, attribution |
+| FineWeb (en), FineWeb-2 (de) | web text rows, paragraphs for chat and run M questions | ODC-By 1.0 + Common Crawl terms | ok, attribution |
+| Answers of LFM3-Omni-2B itself, our own instructions | chat and mixed rows | LFM Open License | ok |
+| Wikipedia | tests only, not training | – | – |
+| ChartQA (HuggingFaceM4/ChartQA), 105 images | image rows | GPL-3.0; charts from Statista, Pew, OWID, OECD | **not clean** |
+| OCRBench-v2 (lmms-lab), 110 images | image rows | none given; a test benchmark built from many sources, some research-only (FUNSD, SROIE) | **not clean** |
+
+The current models (E, M) are fine on the owner's device; they are not published. Before
+publishing, retrain without the two image sources.
 
 ## 9. Higher CPU clocks, multi-token kernels (2026-12-21)
 
@@ -177,31 +198,169 @@ was 1401.6 for both) at the manufacturer's voltages, with throttling at 70 °C. 
   bound by multiplications, not by reading).
 - The new 16-row weight layout makes two tokens faster (163 → 137 ms) but one and four
   tokens slower. A weight layout is chosen once per matrix, so it can't change per call.
-  **Decision:** keep the 4-row layout and add 2- and 3-token kernels to it (in progress).
+  **Decision:** keep the 4-row layout and add 2- and 3-token kernels to it (fork #3, done);
+  replaced as the default by the lookup tables of §10.
+
+## 10. Lookup-table kernels for the 2-bit layers (2026-12-21)
+
+T-MAC idea: instead of unpacking every 2-bit weight and multiplying, precompute for each
+group of 4 activations the 16 possible signed sums once per token, and let the weight bits
+pick the sums by table lookup (one `TBL` instruction per bit plane). Our fork, #5.
+
+- **Exact tables (16-bit sums)** match the old kernel bit for bit, but bring no gain in the
+  whole model: they beat the old 1-token kernel, but not our 4-row kernel (4 rows 10.1 vs
+  9.4 ms on one core), and batches above 4 rows got slower.
+- **8-bit tables** (`round(T/4)`, ties to even; the factor 4 goes into the scale). A first
+  version rounded half up: the bias had the same sign everywhere and gave 20–58 % output
+  error. Ties to even: 1.4–2.3 % relative error per matrix product.
+- **Accuracy in the model** (vs 16-bit, 512-token chunks): mean KL German 0.33347 → 0.33410
+  (35 chunks), English 0.31874 → 0.31900 (30 chunks), both ±0.005. Perplexity and same-top
+  token unchanged within noise.
+
+One 2-bit layer (7680×2048), tablet, ms:
+
+| | Old 4-row | Exact tables | 8-bit tables |
+|---|---|---|---|
+| 1 token, one fast core | 3.19 | 2.75 | 1.96 |
+| 4 tokens, one fast core | 9.28 | 9.90 | 6.37 |
+| 1 token, 4 fast cores | 1.34 | 1.18 | 1.10 |
+| 2 tokens, 4 fast cores | 1.79 | 1.78 | 1.35 |
+| 4 tokens, 4 fast cores | 2.78 | 3.03 | 2.08 |
+
+Whole model M, 8 threads, tokens per second (two rounds):
+
+| Kernels | Generate | 2 tokens | 3 tokens | 4 tokens | Prompt, 64-token batches |
+|---|---|---|---|---|---|
+| old 4-row | 9.2 / 8.7 | 15.5 / 14.0 | 17.5 / 15.9 | 21.7 / 18.6 | 23.1 / 21.7 |
+| exact tables | 9.3 / 7.7 | 14.8 / 14.8 | 15.6 / 15.2 | 14.9 / 18.4 | 21.0 / 20.7 |
+| 8-bit for 2–4 tokens only | 9.2 / 8.8 | 16.5 / 15.7 | 20.0 / 20.0 | 21.6 / 22.3 | – |
+| **8-bit everywhere** | **9.6 / 9.6** | **17.1 / 16.2** | **20.5 / 19.8** | **23.3 / 23.0** | **27.3 / 28.0** |
+
+- **Decision:** 8-bit tables for every row count are the default (fork #5, engine #20).
+  `GGML_QS_TMAC_I8=auto` = only 2–4 rows, `=0` = exact tables, `GGML_QS_TMAC=0` = the old
+  4-row kernels (all for A/B tests without a rebuild).
+- Only about half of the kernel gain reaches the model: the 2/3-bit layers are about half
+  the work per token; the 4-bit attention and the output layer are unchanged.
+- With all 8 cores the kernel gain is noisier (0 to −36 %), probably the slow cores.
+
+## 11. The output layer at 5 bits (2026-12-21)
+
+The 128k×2048 output layer (also the input embedding) was 6-bit. Tested on the PC, packed
+model M:
+
+| Output layer | Mean KL (de, 8 chunks) | Perplexity | Size |
+|---|---|---|---|
+| 6-bit (Q6_K) | 0.2979 | 23.75 | 790 MB |
+| **5-bit (Q5_K)** | **0.3025** | **23.69** | **755 MB** |
+| 4-bit (Q4_K) | +7 % | – | −68 MB |
+
+- **Decision:** 5-bit (the owner's choice): within noise, −35 MB read per token. Installed on
+  the tablet as `text.gguf` (the 6-bit file kept as `text.gguf.before-h5`).
+- **Activation sparsity rejected:** zeroing the smallest 25 % of the inputs costs +10 % KL,
+  and no 32-value block is ever all zero, so nothing can be skipped.
+
+## 12. Kernel differences below 0.5 % perplexity are noise (2026-12-21)
+
+On the tablet the old 4-row kernel measured +0.57 % perplexity against the reference
+`vec_dot` (28.2046 vs 28.0455, 4 chunks). Searched for a bug, found none:
+
+- On real activations the 4-row results match `vec_dot` to ~3·10⁻⁷ relative (float
+  summation order). No int16 overflow is possible (4 × 7 × 127 = 3556).
+- The model amplifies such noise: random relative jitter of 10⁻⁷ on the 2-bit products moves
+  perplexity by −0.3 to −0.7 %; with 64-token chunks by up to 4 %. The sign is not fixed: in
+  the emulator the 4-row kernel came out *better* than `vec_dot`.
+- The exact tables matched `vec_dot` to the digit only because they sum in the same order.
+- **Rule:** compare kernel variants by mean KL against the 16-bit logits over many chunks
+  (≥ 30), not by perplexity over a few.
+
+## 13. Drafting again (2026-12-21)
+
+**Why checking several tokens was expensive.** Per step size, llama-server on the tablet
+(model E, 1.8 GHz, multi-token 2-bit kernels): 1 token 119 ms, 2 tokens 174–187, 3 tokens
+262, 4 tokens 306–309. `llama-bench` (logits only for the last token) needs ~138 / 182 / 202
+for 2 / 3 / 4: about **35 ms per extra token went into the output layer**, which computed
+each extra token's logits separately (re-unpacking the 5/6-bit weights per token).
+
+**Fix:** a multi-column dot product for Q5_K/Q6_K (fork #4): each weight block is unpacked
+once for up to 4 tokens. Output layer, 8 threads: 1 token 23.9 ms (unchanged), 2 tokens
+42.6 → 27.8, 3 tokens 63.8 → 35.2, 4 tokens 82.4 → 43.6. Results bit-identical.
+
+**Settings sweep**, llama-server, model E + its draft head, 10 prompts, ms per token, then
+the best rows again, alternating, two rounds:
+
+| Setup | Sweep | Repeat (2 rounds) | Corrections de / en |
+|---|---|---|---|
+| no drafting | 137.8 | 142.9 / 140.1 | 130 / 145–161 |
+| draft head, confidence ≥ 0.8 | 145.5 | – | – |
+| draft head, confidence ≥ 0.9 | 130.3 | 134.8 / 133.1 | 122 / 126–128 |
+| draft head, 1 token per step | 132.0 | – | – |
+| n-gram + head ≥ 0.8 | 120.0 | 145.9 / 132.2 | 93 / 100–156 |
+| n-gram + head ≥ 0.9 | – | 129.8 / 124.2 | 91–92 / 93–96 |
+
+**With the installed model M** (the head was trained on E), two alternating rounds:
+
+| Setup | Round 1 | Round 2 | Corrections de / en |
+|---|---|---|---|
+| no drafting | 127.1 | 138.5 | 122–132 |
+| n-gram + head ≥ 0.9 | 136.6 | 127.2 | 86–129 (unstable) |
+| **n-gram (3 tokens)** | 130.5 | 131.0 | **92–99 / 100–106** |
+| draft head ≥ 0.9 | 127.4 | 142.3 | 119–147 |
+
+- With model M no setup beats no drafting overall; the head's guesses are accepted as often
+  as with E (~77 %), but the checking eats the gain. Only n-gram on corrections wins, in
+  every run.
+- Summaries get slower with any drafting.
+- Run-to-run noise is about ±10 ms per token, with sporadic outliers (171, 240, 299); the
+  baseline drifted 123 → 140 ms over the day (warmth, not checked). Compare only setups run
+  in alternation.
+- **Why drafting pays so little here:** with drafts of 3 tokens accepted with probability p,
+  a step yields 1 + p + p² + p³ tokens, and that must beat the cost of checking 4 tokens
+  (2.2× one token before §10, ~1.8× after). On GPUs that cost is ~1.1×, so even 30 %
+  acceptance wins there.
+- **Decision:** the engine drafts with n-gram (3 tokens) only for the `fix` and `rewrite`
+  transformations (engine #16). On the tablet, German correction, 70 tokens: 8.3 / 8.8 s →
+  7.2 / 8.1 s; with the 8-bit tables of §10: 5.8 s. Answers are identical with and without
+  drafting (8 test cases on the PC). No measurable cost on answers without drafting.
+- Not done: the head retrained on M; a draft length that follows the guesser's confidence
+  per step.
+
+## 14. Runtime faults found on the tablet (2026-12-21)
+
+- **Written-only answers that never ended.** In a request without speech, the model sometimes
+  opens a spoken answer by itself (`<|mixed_start|>`), writes a few words, closes the text
+  part (`<|text_end|>`) and repeats `<|text_end|>` waiting for speech, until the length
+  bound: German `rewrite` and `summarize` took ~150 s for three words. The engine now never
+  samples the four switching tokens in written-only requests (engine #19): 70–83 tokens,
+  ~15 s.
+- **The last word of an answer came late.** The app shows whole words only; the last word
+  waited for the end of the request, which with read-aloud is after the speech (up to
+  ~15 s). The app now shows the last word as soon as it ends in sentence punctuation
+  (app #15).
+- **Still open:** with model M a `rewrite` can come back wrapped in a tool-call block
+  (`<tool_call><function=translation>…`), and summaries are barely shorter than the input.
+  Prompt or model; not looked into.
+
+## 15. The PC (x86) (2026-12-21)
+
+- No own weights on the PC: the service downloads Liquid AI's own files on first start after
+  the person accepts the licence (service #18, `docs/model-install.md`): text Q4_K_M + the
+  encoders' Q4_0 file, ~1.37 GB, pinned to one revision. Our 2/3-bit types only have fast
+  kernels for ARM NEON; on x86 they would run on the generic code.
+- Liquid AI ships the three encoders as one file; the service splits it after the download.
+  The split reproduces our three files byte for byte (vision: `v.*` and `mm.*` except
+  `mm.a.*`; audio in: `a.*` except `a.gen.*`, plus `mm.a.*`; speech out: `a.gen.*`; only the
+  three `clip.has_*_encoder` flags differ).
+- The engine package carries one CPU backend per x86 instruction-set level and picks the
+  best at start (AVX2/FMA on the reference PC); only tested on a Ryzen so far.
 
 ## Open
 
 - **Next for the training data:** a clean image set (charts and documents we render
   ourselves, questions answered by the original) to replace ChartQA and OCRBench-v2 (§8).
   No new retraining run until the alternatives to the current method are discussed.
-- 2-bit kernels that reuse a weight read for several tokens, then drafting again.
-- Higher CPU clocks (kernel), then measure text and speech again.
-- The attention and output layers at fewer bits (24 % and 27.5 % of the bytes read per
-  token).
-
-## 8. Training data licences (2026-12-21)
-
-Checked before any publishing of our weights (the licences decision, docs 0002: a derived
-model keeps the stricter of the base model's and the training data's licences).
-
-| Source | Used for | Licence | Verdict |
-|---|---|---|---|
-| FLEURS (google/fleurs) | transcription rows, spoken sentences, run M questions | CC-BY-4.0 | ok, attribution |
-| FineWeb (en), FineWeb-2 (de) | web text rows, paragraphs for chat and run M questions | ODC-By 1.0 + Common Crawl terms | ok, attribution |
-| Answers of LFM3-Omni-2B itself, our own instructions | chat and mixed rows | LFM Open License | ok |
-| Wikipedia | tests only, not training | – | – |
-| ChartQA (HuggingFaceM4/ChartQA), 105 images | image rows | GPL-3.0; charts from Statista, Pew, OWID, OECD | **not clean** |
-| OCRBench-v2 (lmms-lab), 110 images | image rows | none given; a test benchmark built from many sources, some research-only (FUNSD, SROIE) | **not clean** |
-
-The current models (E, M) are fine on the owner's device; they are not published. Before
-publishing, retrain without the two image sources.
+- The `rewrite` tool-call wrapper and the weak summaries (§14).
+- Drafting: the head retrained on model M, a confidence-driven draft length (§13).
+- The engine's `max_step_ms` promise (200 ms) does not hold on the tablet: a step of 8 tokens
+  takes ~1 s; the service tolerates it (grace period). Either promise less or step shorter.
+- The attention layers (4-bit, 24 % of the bytes per token) at fewer bits.
+- Power: the top clocks always on; gating them by the power profile is not built.
