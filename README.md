@@ -68,7 +68,10 @@ paths the same way.
 - `make engine-test GLASSINE_TEST_MODEL_DIR=DIR` runs the engine conformance test against a real
   model (DIR holds a `model.json` and the files it names; skipped without the variable, CI has
   no model). `make engine-aarch64` builds the engine and the service for the tablet (static
-  musl, `out/aarch64/`); the model is installed by hand and never published.
+  musl, `out/aarch64/`).
+- `docs/model-install.md`: the model download (`glassine-assistant model …`, the catalog
+  `data/models.json`): the service fetches the model publisher's own files after the person
+  accepts their licence. Our own derived weights are installed by hand and never published.
 
 ## How this is made
 
