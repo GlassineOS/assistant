@@ -234,6 +234,10 @@ there: an encoder file that is missing is a capability that is left out of `hell
   the end. The first piece of a sentence carries its `text`, the following ones carry
   `"text": ""` and `"continued": true`; joined in order the pieces are the sentence's PCM.
   `max_seconds` is honoured (`length`).
+- **Written-only requests never switch mode.** Without `speak`, the sampler never picks the four
+  switching tokens (`<|text_start|>`, `<|text_end|>`, `<|mixed_start|>`, `<|mixed_end|>`, logit
+  bias −∞): small quantizations otherwise open a spoken answer by themselves and then repeat
+  `<|text_end|>` up to the length bound. The fallback of a mixed answer to text-only does the same.
 - **`answer` with `speak`** is one generation of text and speech (the model's interleaved mode,
   `<|mixed_start|>`: a block of text, then a block of speech, and so on, through the fork's
   `mtmd_helper_gen_audio` with `MTMD_HELPER_GEN_AUDIO_OUT_MIXED`; the system prompt asks for
