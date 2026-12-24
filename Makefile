@@ -6,7 +6,7 @@ DESTDIR ?=
 IMAGE ?= glassine-assistant-dev
 
 .PHONY: all check fmt build test install install-stub docker-image docker-check docker-aarch64 \
-        engine engine-smoke engine-unit engine-test engine-aarch64 docker-engine-test engine-draft-test
+        engine engine-smoke engine-unit engine-test engine-aarch64 docker-engine-test engine-draft-test engine-prefix-test
 
 all: build
 
@@ -110,6 +110,15 @@ ifeq ($(GLASSINE_TEST_MODEL_DIR),)
 else
 	tools/engine-build.sh x86
 	tools/engine-draft-test.py engine/build-x86/glassine-assistant-engine $(GLASSINE_TEST_MODEL_DIR)
+endif
+
+# the instruction cache must not change an answer: needs the same model directory
+engine-prefix-test:
+ifeq ($(GLASSINE_TEST_MODEL_DIR),)
+	@echo "engine-prefix-test: GLASSINE_TEST_MODEL_DIR is not set, skipped (no model in CI)"
+else
+	tools/engine-build.sh x86
+	tools/engine-prefix-test.py engine/build-x86/glassine-assistant-engine $(GLASSINE_TEST_MODEL_DIR)
 endif
 
 # the same in the dev image; the model directory and what its symlinks point to (GLASSINE_TEST_MOUNTS) are mounted read-only

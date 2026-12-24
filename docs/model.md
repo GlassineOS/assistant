@@ -353,14 +353,72 @@ the best rows again, alternating, two rounds:
 - The engine package carries one CPU backend per x86 instruction-set level and picks the
   best at start (AVX2/FMA on the reference PC); only tested on a Ryzen so far.
 
+## 16. Three bits everywhere, one scale per 256 weights: run G, then run H (2026-12-24)
+
+**Why.** Model M reads and writes fast enough, but its text got worse: more drift from the
+original, invented words, and 2–5× the drift of plain Q4_0 in languages without training rows.
+
+**Run G.** All feed-forward layers at 3 bits with one scale per 256 weights instead of 32
+(`QS3_256`, 3.06 bits per weight, `docs/glassine.md` in the llama.cpp fork). That costs 56 MB
+more than M and lets one lookup table serve a whole group. Training as before, block by block
+against the original, now with web text in all 16 languages (40 rows for each of the 14 besides
+German and English). No end-to-end pass.
+
+**Output-layer screen.** The file also carries a 2-bit copy of the output layer (82 MB). It scores
+all words, then the best 64 are computed exactly: 20.5 → 10.8 ms per token on the tablet.
+
+**Run H.** G trained again around better rounding of the attention and convolution layers: same
+Q4_0 format and size, but rounded with error feedback on real text (GPTQ style) instead of by
+nearest value. Alone, that rounding takes plain Q4_0 from 0.108 / 0.210 to 0.075 / 0.142
+(en / de); on G most of it was already compensated by the training.
+
+| Drift from the original (KL, 24 chunks) | en | de |
+|---|---|---|
+| M | 0.317 | 0.328 |
+| G | 0.172 | 0.213 |
+| H | 0.172 | 0.202 |
+| plain Q4_0 | 0.108 | 0.210 |
+
+- **16 languages** (16 × 512 tokens each), H against G: −0.9 % on average, 9 of 16 better. Better
+  beyond chance: Hindi, Japanese, Arabic. Italian (+18 %) and Thai (+10 %) are worse, within the
+  error range, from single passages. The rounding saw 1 Italian and 2 Thai rows of 112.
+- **Invented German words**, 200 free answers with the shipped sampling, dictionary check plus a
+  blind check by hand, per 1000 words: original 6.8, G 13.3, **H 9.6** (H − G −3.7, 95 % range
+  −6.5 to −0.6). Better rounding can win at most the rest down to 6.8.
+- **No difference beyond chance** between G and H: transcription (150 recordings per language:
+  de 7.2 / 7.3 %, en 6.4 / 6.6 %), reading aloud (de 5.3 / 5.3 %, en 3.9 / 3.3 %), corrections
+  (159 texts).
+- An earlier check with 4 chunks per language said "Thai +58 %"; it was two passages. Small
+  samples misled us in both directions here: decide on at least 16 chunks and 150 texts.
+- **Tablet speed** (G, same format as H): read 32.1, write 10.6 tokens/s (M: 31.1 / 9.9).
+
+**Decision:** H replaces M.
+
+## 17. Faults around the model (2026-12-24)
+
+- **The phrase-repeat penalty (DRY) was never on.** Our manifest's `dry_last_n: -1` means "the
+  whole answer"; llama.cpp now reads a negative length as "off". The engine translates it. With
+  it no answer of 800 got stuck in repetition (without: 6 of 600), and invented words,
+  corrections and summaries stay the same.
+- **Corrections that came back in English.** 3 (G) to 12 (H) of 232 German, French, Spanish and
+  Italian texts, and 14 with the original model: a habit of the model, not of our rounding.
+  "Do not translate it" does not stop it; naming the language of the text does (0 of 232). The
+  engine now finds the language and names it for all text transformations. Through the engine,
+  model H, 110 texts in six languages: `rewrite` 21 → 1 in English (German 12 of 50 → 0),
+  `fix` 6 → 1.
+- **Tried and dropped:** always the likeliest word, or a stricter `min_p`: no fewer invented words.
+- **Drafting with model G:** four tokens cost 1.74× one (M: 2.0×), but the trained head guesses
+  right only half the time and costs 35–50 ms per token around it: still no gain (§13).
+
 ## Open
 
 - **Next for the training data:** a clean image set (charts and documents we render
   ourselves, questions answered by the original) to replace ChartQA and OCRBench-v2 (§8).
   No new retraining run until the alternatives to the current method are discussed.
 - The `rewrite` tool-call wrapper and the weak summaries (§14).
-- Drafting: the head retrained on model M, a confidence-driven draft length (§13).
+- The attention layers (4-bit, 24 % of the bytes per token) at fewer bits.
+- Fewer invented words: an end-to-end pass over model H, more rows per language for the rounding;
+  below the original's own rate only with a check outside the model (a dictionary while writing).
 - The engine's `max_step_ms` promise (200 ms) does not hold on the tablet: a step of 8 tokens
   takes ~1 s; the service tolerates it (grace period). Either promise less or step shorter.
-- The attention layers (4-bit, 24 % of the bytes per token) at fewer bits.
 - Power: the top clocks always on; gating them by the power profile is not built.

@@ -6,6 +6,9 @@
 
 // English name of a language code for the prompts ("de" -> "German"); an unknown code is returned as is.
 std::string language_name(const std::string & code);
+// The language a text is written in ("de"), or "" when that is not clear: from its script, or for Latin
+// script from its most common short words. Knows the languages of text the model is made for.
+std::string text_language(const std::string & text);
 
 // Text cut into sentences for speech: at . ! ? and line breaks, short pieces joined to the next,
 // long ones cut at a comma or a space.

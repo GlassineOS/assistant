@@ -226,6 +226,14 @@ there: an encoder file that is missing is a capability that is left out of `hell
   answers are not (equal or slower), and the other capabilities and transformations, speech and
   prompts with media do not draft. `GLASSINE_ENGINE_NO_DRAFT=1` in the engine's environment turns it off
   (no rebuild); `GLASSINE_ENGINE_VERBOSE` logs the tokens drafted and accepted per request.
+- **The instruction is read once.** What stands before the person's text is the same for every
+  request of a kind. The engine keeps its state after the first one (up to 8 instructions, about
+  1.4 MB each), and later requests start from it. The answers are the same.
+  `GLASSINE_ENGINE_NO_PREFIX=1` in the engine's environment turns it off.
+- **`fix`, `rewrite`, `summarize`, `shorten` and `bullets` name the text's language** in the
+  instruction ("the following German text … Answer in German."), found from its script or its
+  common words. Without it the model now and then answers in English. English and unclear texts
+  get the instruction without a name, and so do requests that carry `bounds.languages`.
 - **Streamed `transcribe`** collects the audio and transcribes it when `last` arrives: there
   are no `partial` pieces yet (the contract allows none).
 - **`speak`** returns the audio of a sentence in consecutive `audio` pieces as it is made
