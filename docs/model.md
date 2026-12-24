@@ -398,14 +398,18 @@ nearest value. Alone, that rounding takes plain Q4_0 from 0.108 / 0.210 to 0.075
 
 - **The phrase-repeat penalty (DRY) was never on.** Our manifest's `dry_last_n: -1` means "the
   whole answer"; llama.cpp now reads a negative length as "off". The engine translates it. With
-  it no answer of 800 got stuck in repetition (without: 6 of 600), and invented words,
-  corrections and summaries stay the same.
-- **Corrections that came back in English.** 3 (G) to 12 (H) of 232 German, French, Spanish and
-  Italian texts, and 14 with the original model: a habit of the model, not of our rounding.
-  "Do not translate it" does not stop it; naming the language of the text does (0 of 232). The
-  engine now finds the language and names it for all text transformations. Through the engine,
-  model H, 110 texts in six languages: `rewrite` 21 → 1 in English (German 12 of 50 → 0),
-  `fix` 6 → 1.
+  it no answer of 800 got stuck in repetition (without: 6 of 600), and invented words stay the
+  same. It is off for `fix` and `translate`: a text that repeats three sentences three times was
+  "corrected" into one twice as long, because the penalty forbids the repeats.
+- **Answers in the wrong language.** Asked in English to work on a text in another language, the
+  model often answers in English; the original does it too. Model H through the engine, 110 texts
+  in German, French, Spanish, Italian, Portuguese and Polish, answers in English: `summarize` 69,
+  `rewrite` 21, `fix` 6, `bullets` 0. The engine now finds the text's language and names it.
+  - Naming it in the system message is not enough: summaries then came as a call of a translation
+    tool (66 of 110). With the token that opens a call blocked, 12 of 100 were still in English.
+  - The same instruction in one message with the text: 0 of 100. Hints after the text (11–13 of
+    100) or in the text's own language (7 of 100) were worse. "Do not translate it" does not help.
+  - Blocking the tool-call token also ends the wrapped rewrites of §14.
 - **Tried and dropped:** always the likeliest word, or a stricter `min_p`: no fewer invented words.
 - **Drafting with model G:** four tokens cost 1.74× one (M: 2.0×), but the trained head guesses
   right only half the time and costs 35–50 ms per token around it: still no gain (§13).
@@ -415,7 +419,7 @@ nearest value. Alone, that rounding takes plain Q4_0 from 0.108 / 0.210 to 0.075
 - **Next for the training data:** a clean image set (charts and documents we render
   ourselves, questions answered by the original) to replace ChartQA and OCRBench-v2 (§8).
   No new retraining run until the alternatives to the current method are discussed.
-- The `rewrite` tool-call wrapper and the weak summaries (§14).
+- The weak summaries (§14).
 - The attention layers (4-bit, 24 % of the bytes per token) at fewer bits.
 - Fewer invented words: an end-to-end pass over model H, more rows per language for the rounding;
   below the original's own rate only with a check outside the model (a dictionary while writing).

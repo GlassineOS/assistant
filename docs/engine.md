@@ -232,8 +232,13 @@ there: an encoder file that is missing is a capability that is left out of `hell
   `GLASSINE_ENGINE_NO_PREFIX=1` in the engine's environment turns it off.
 - **`fix`, `rewrite`, `summarize`, `shorten` and `bullets` name the text's language** in the
   instruction ("the following German text … Answer in German."), found from its script or its
-  common words. Without it the model now and then answers in English. English and unclear texts
-  get the instruction without a name, and so do requests that carry `bounds.languages`.
+  common words, and send it in one message with the text. Without that the model often answers in
+  English. English and unclear texts get the instruction as a system message without a name, and
+  so do requests that carry `bounds.languages`.
+- **No tool calls.** The token that opens one is never sampled: nobody here offers tools, and small
+  quantizations otherwise wrap a rewrite or summary in a call.
+- **`fix` and `translate` run without the phrase penalty** (`dry_*`): their answer has to repeat what
+  the text repeats.
 - **Streamed `transcribe`** collects the audio and transcribes it when `last` arrives: there
   are no `partial` pieces yet (the contract allows none).
 - **`speak`** returns the audio of a sentence in consecutive `audio` pieces as it is made

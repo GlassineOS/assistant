@@ -230,6 +230,7 @@ struct EngineImpl {
     mtmd_helper::gen_audio gen_mix;   // the same pipeline on the text context: answers that speak while they are written
     llama_token tok_text_end = LLAMA_TOKEN_NULL;
     std::vector<llama_token> switch_tokens;   // the model's text/speech switching tokens: never in an answer that only writes
+    llama_token tool_token = LLAMA_TOKEN_NULL; // opens a tool call: nobody here offers tools, never in an answer
     playout::Calibration calib;
     common_sampler * tts_smpl = nullptr;
     const llama_vocab * vocab = nullptr;
@@ -346,6 +347,9 @@ struct EngineImpl {
             const std::vector<llama_token> t = common_tokenize(vocab, s, false, true);
             if (t.size() == 1) { switch_tokens.push_back(t[0]); }
         }
+        tool_token = LLAMA_TOKEN_NULL;
+        const std::vector<llama_token> tool = common_tokenize(vocab, "<tool_call>", false, true);
+        if (tool.size() == 1) { tool_token = tool[0]; }
 
         n_slots = mf.max_parallel + mf.max_conversations;
         slots.assign(n_slots, Slot());
@@ -754,12 +758,14 @@ struct EngineImpl {
 
     // written only: the switching tokens are left out (a model that opens a spoken answer on its own
     // writes a few words, then waits for speech that never comes; it would run to the length bound)
-    common_params_sampling text_sampling(bool written_only) const {
+    // copies: the answer repeats what the text repeats (a correction, a translation), so no phrase penalty
+    common_params_sampling text_sampling(bool written_only, bool copies = false) const {
         const Manifest::Sampling & m = mf.sampling;
         common_params_sampling sp;
         if (written_only) {
             for (llama_token t : switch_tokens) { sp.logit_bias.push_back({t, -INFINITY}); }
         }
+        if (tool_token != LLAMA_TOKEN_NULL) { sp.logit_bias.push_back({tool_token, -INFINITY}); }
         sp.temp = m.temperature;
         sp.top_k = m.temperature > 0.0f ? m.top_k : 1;
         sp.top_p = m.top_p;
@@ -768,7 +774,7 @@ struct EngineImpl {
         sp.penalty_last_n = m.repeat_last_n;
         sp.penalty_present = m.presence_penalty;
         sp.penalty_freq = m.frequency_penalty;
-        sp.dry_multiplier = m.dry_multiplier;
+        sp.dry_multiplier = copies ? 0.0f : m.dry_multiplier;
         sp.dry_base = m.dry_base;
         sp.dry_allowed_length = m.dry_allowed_length;
         sp.dry_penalty_last_n = m.dry_last_n < 0 ? mf.context_tokens : m.dry_last_n;  // llama.cpp takes a negative length as "off"
@@ -812,6 +818,9 @@ struct EngineImpl {
             if (!lang.empty()) { sys += " Answer in " + language_name(lang) + "."; }
             sys = with_bounds(sys, r);
             user = r.text;
+            // with the language named the model turns to its translation tool or to English when the instruction
+            // is a system message; in one message with the text it does neither
+            if (!lang.empty()) { user = sys + "\n\n" + r.text; sys.clear(); }
         } else if (r.cap == "transcribe") {
             std::string lang = r.options.value("language", std::string());
             sys = "Perform ASR in " + language_name(lang.empty() ? mf.default_language : lang) + ".";
@@ -1013,9 +1022,10 @@ struct EngineImpl {
             n_past = np;
         } else {
             size_t have = 0;
-            if (n_past == 0 && !r->user_msg.content.empty()) {
+            const std::string & own = r->cap == "transform" ? r->text : r->user_msg.content;
+            if (n_past == 0 && !own.empty()) {
                 // the tokens before the person's text; a token that joins the two is left out
-                const size_t at = suffix.rfind(r->user_msg.content);
+                const size_t at = suffix.rfind(own);
                 if (at != std::string::npos && at > 0) {
                     const std::vector<llama_token> head = common_tokenize(vocab, suffix.substr(0, at), first, true);
                     size_t n = 0;
@@ -1403,7 +1413,8 @@ struct EngineImpl {
                 if (!r->conv.empty()) { slots[r->slot].conv = r->conv; }
                 else { clear_seq(r->slot); }
                 build_messages(*r);
-                common_params_sampling sp = text_sampling(!r->mixed);
+                const std::string tf = r->cap == "transform" ? r->options.value("transformation", std::string()) : "";
+                common_params_sampling sp = text_sampling(!r->mixed, tf == "fix" || tf == "translate");
                 r->smpl = common_sampler_init(model, sp);
                 r->st = St::Prefill;
                 start_job(r, [this, r]() { prefill(r); });
