@@ -101,6 +101,21 @@ int main() {
         CHECK(utf8_length("Größe") == 5);
     }
 
+    // the language of a text: by script, by common words, none when unclear
+    CHECK(text_language("Der Himmel ist blau, weil das Licht in der Luft gestreut wird.") == "de");
+    CHECK(text_language("The sky is blue because the light is scattered in the air.") == "en");
+    CHECK(text_language("Le ciel est bleu parce que la lumi\u00e8re est diffus\u00e9e dans les airs.") == "fr");
+    CHECK(text_language("El cielo es azul porque la luz se dispersa en el aire.") == "es");
+    CHECK(text_language("Il cielo \u00e8 blu perch\u00e9 la luce si diffonde nella aria.") == "it");
+    CHECK(text_language("\u041d\u0435\u0431\u043e \u0441\u0438\u043d\u0435\u0435") == "ru");
+    CHECK(text_language("\u7a7a\u306f\u9752\u3044\u3067\u3059") == "ja");
+    CHECK(text_language("\u5929\u7a7a\u662f\u84dd\u8272\u7684") == "zh");
+    CHECK(text_language("Kaffee").empty());
+    CHECK(text_language("").empty());
+    CHECK(text_language("12:30, 4 + 4 = 8").empty());
+    CHECK(text_language("\xc3").empty());  // cut off in a character
+    CHECK(language_name("th") == "Thai");
+
     if (fails) { std::printf("%d failed\n", fails); return 1; }
     std::printf("playout: ok\n");
     return 0;

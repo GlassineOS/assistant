@@ -230,6 +230,7 @@ struct EngineImpl {
     mtmd_helper::gen_audio gen_mix;   // the same pipeline on the text context: answers that speak while they are written
     llama_token tok_text_end = LLAMA_TOKEN_NULL;
     std::vector<llama_token> switch_tokens;   // the model's text/speech switching tokens: never in an answer that only writes
+    llama_token tool_token = LLAMA_TOKEN_NULL; // opens a tool call: nobody here offers tools, never in an answer
     playout::Calibration calib;
     common_sampler * tts_smpl = nullptr;
     const llama_vocab * vocab = nullptr;
@@ -346,6 +347,9 @@ struct EngineImpl {
             const std::vector<llama_token> t = common_tokenize(vocab, s, false, true);
             if (t.size() == 1) { switch_tokens.push_back(t[0]); }
         }
+        tool_token = LLAMA_TOKEN_NULL;
+        const std::vector<llama_token> tool = common_tokenize(vocab, "<tool_call>", false, true);
+        if (tool.size() == 1) { tool_token = tool[0]; }
 
         n_slots = mf.max_parallel + mf.max_conversations;
         slots.assign(n_slots, Slot());
@@ -357,6 +361,8 @@ struct EngineImpl {
         cp.n_threads = mf.threads;
         cp.n_threads_batch = mf.threads;
         cp.kv_unified = false;
+        prefixes.clear();
+        prefix_ok = !std::getenv("GLASSINE_ENGINE_NO_PREFIX");
         // drafting for fix and rewrite: the recurrent layers keep snapshots to roll back a rejected draft
         draft_ok = !std::getenv("GLASSINE_ENGINE_NO_DRAFT");
         if (draft_ok) { cp.n_rs_seq = DRAFT_MAX; }
@@ -457,6 +463,58 @@ struct EngineImpl {
         sl.history.clear();
         sl.kv_text.clear();
         sl.n_past = 0;
+    }
+
+    // ---- the instruction cache -----------------------------------------------------------
+
+    // The fixed start of a prompt (the instruction, up to the person's text) is the same for every request of
+    // a kind. Its state is kept after the first one, so later requests do not read it again.
+    struct Prefix {
+        std::vector<llama_token> toks;
+        std::vector<uint8_t> state;
+        uint64_t last_use = 0;
+    };
+    static constexpr size_t PREFIX_MIN = 8;    // tokens; shorter ones are not worth a copy
+    static constexpr size_t PREFIX_KEEP = 8;   // instructions kept (least recently used goes first)
+    std::vector<Prefix> prefixes;
+    bool prefix_ok = false;
+
+    // Fills an empty sequence with the first n tokens of toks, from the cache or by reading them (then they are
+    // kept). Returns the tokens the sequence holds now: n, or 0 if there is nothing to gain or it failed.
+    size_t use_prefix(const std::vector<llama_token> & toks, size_t n, int seq) {
+        if (!prefix_ok || n < PREFIX_MIN || n >= toks.size()) { return 0; }
+        for (auto it = prefixes.begin(); it != prefixes.end(); ++it) {
+            if (it->toks.size() != n || !std::equal(it->toks.begin(), it->toks.end(), toks.begin())) { continue; }
+            if (llama_state_seq_set_data(lctx, it->state.data(), it->state.size(), seq) == it->state.size()) {
+                it->last_use = ++tick;
+                VLOG("instruction of %zu tokens from the cache", n);
+                return n;
+            }
+            llama_memory_seq_rm(llama_get_memory(lctx), seq, -1, -1);
+            prefixes.erase(it);
+            return 0;
+        }
+        llama_pos at = 0;
+        const std::vector<llama_token> head(toks.begin(), toks.begin() + (std::ptrdiff_t) n);
+        if (decode_tokens(head, seq, at, false) != 0) {
+            llama_memory_seq_rm(llama_get_memory(lctx), seq, -1, -1);
+            return 0;
+        }
+        Prefix p;
+        p.toks = head;
+        p.state.resize(llama_state_seq_get_size(lctx, seq));
+        const size_t got = llama_state_seq_get_data(lctx, p.state.data(), p.state.size(), seq);
+        if (got > 0 && got <= p.state.size()) {
+            p.state.resize(got);
+            p.last_use = ++tick;
+            if (prefixes.size() >= PREFIX_KEEP) {
+                prefixes.erase(std::min_element(prefixes.begin(), prefixes.end(),
+                        [](const Prefix & a, const Prefix & b) { return a.last_use < b.last_use; }));
+            }
+            VLOG("instruction of %zu tokens kept (%zu bytes)", n, got);
+            prefixes.push_back(std::move(p));
+        }
+        return n;
     }
 
     void forget_conversation(int s, bool report) {
@@ -700,12 +758,14 @@ struct EngineImpl {
 
     // written only: the switching tokens are left out (a model that opens a spoken answer on its own
     // writes a few words, then waits for speech that never comes; it would run to the length bound)
-    common_params_sampling text_sampling(bool written_only) const {
+    // copies: the answer repeats what the text repeats (a correction, a translation), so no phrase penalty
+    common_params_sampling text_sampling(bool written_only, bool copies = false) const {
         const Manifest::Sampling & m = mf.sampling;
         common_params_sampling sp;
         if (written_only) {
             for (llama_token t : switch_tokens) { sp.logit_bias.push_back({t, -INFINITY}); }
         }
+        if (tool_token != LLAMA_TOKEN_NULL) { sp.logit_bias.push_back({tool_token, -INFINITY}); }
         sp.temp = m.temperature;
         sp.top_k = m.temperature > 0.0f ? m.top_k : 1;
         sp.top_p = m.top_p;
@@ -714,10 +774,10 @@ struct EngineImpl {
         sp.penalty_last_n = m.repeat_last_n;
         sp.penalty_present = m.presence_penalty;
         sp.penalty_freq = m.frequency_penalty;
-        sp.dry_multiplier = m.dry_multiplier;
+        sp.dry_multiplier = copies ? 0.0f : m.dry_multiplier;
         sp.dry_base = m.dry_base;
         sp.dry_allowed_length = m.dry_allowed_length;
-        sp.dry_penalty_last_n = m.dry_last_n;
+        sp.dry_penalty_last_n = m.dry_last_n < 0 ? mf.context_tokens : m.dry_last_n;  // llama.cpp takes a negative length as "off"
         sp.seed = m.seed;
         return sp;
     }
@@ -740,18 +800,27 @@ struct EngineImpl {
             if (!r.text.empty()) { user += (user.empty() ? "" : "\n") + r.text; }
         } else if (r.cap == "transform") {
             std::string t = r.options.value("transformation", std::string());
-            if (t == "summarize") { sys = "Summarize the following text concisely."; }
-            else if (t == "shorten") { sys = "Shorten the following text and keep its meaning. Output only the shortened text."; }
-            else if (t == "bullets") { sys = "Rewrite the following text as a short list of bullet points. Output only the list."; }
-            else if (t == "fix") { sys = "Correct the spelling, grammar and punctuation of the following text. Keep its meaning and its language. Output only the corrected text."; }
+            // The model sometimes answers an English instruction in English whatever the text is in; naming the
+            // text's language stops that. English and unclear texts, and callers that bound the languages, go without.
+            std::string lang = t == "translate" || t == "free" || r.bounds.contains("languages") ? "" : text_language(r.text);
+            if (lang == "en") { lang.clear(); }
+            const std::string the = lang.empty() ? "the following text" : "the following " + language_name(lang) + " text";
+            if (t == "summarize") { sys = "Summarize " + the + " concisely."; }
+            else if (t == "shorten") { sys = "Shorten " + the + " and keep its meaning. Output only the shortened text."; }
+            else if (t == "bullets") { sys = "Rewrite " + the + " as a short list of bullet points. Output only the list."; }
+            else if (t == "fix") { sys = "Correct the spelling, grammar and punctuation of " + the + ". Keep its meaning and its language. Output only the corrected text."; }
             else if (t == "rewrite") {
                 std::string tone = r.options.value("tone", std::string());
-                sys = "Rewrite the following text" + (tone.empty() ? std::string() : " in a " + tone + " tone") + ". Output only the rewritten text.";
+                sys = "Rewrite " + the + (tone.empty() ? std::string() : " in a " + tone + " tone") + ". Output only the rewritten text.";
             }
             else if (t == "translate") { sys = "Translate the following text into " + language_name(r.options.value("language", std::string("en"))) + ". Output only the translation."; }
             else { sys = r.options.value("instruction", std::string()) + " Output only the result."; }
+            if (!lang.empty()) { sys += " Answer in " + language_name(lang) + "."; }
             sys = with_bounds(sys, r);
             user = r.text;
+            // with the language named the model turns to its translation tool or to English when the instruction
+            // is a system message; in one message with the text it does neither
+            if (!lang.empty()) { user = sys + "\n\n" + r.text; sys.clear(); }
         } else if (r.cap == "transcribe") {
             std::string lang = r.options.value("language", std::string());
             sys = "Perform ASR in " + language_name(lang.empty() ? mf.default_language : lang) + ".";
@@ -952,7 +1021,21 @@ struct EngineImpl {
             if (rc != 0) { throw EngineError{"failed", "the prompt did not run"}; }
             n_past = np;
         } else {
-            if (decode_tokens(toks, seq, n_past, true) != 0) { throw EngineError{"failed", "the prompt did not run"}; }
+            size_t have = 0;
+            const std::string & own = r->cap == "transform" ? r->text : r->user_msg.content;
+            if (n_past == 0 && !own.empty()) {
+                // the tokens before the person's text; a token that joins the two is left out
+                const size_t at = suffix.rfind(own);
+                if (at != std::string::npos && at > 0) {
+                    const std::vector<llama_token> head = common_tokenize(vocab, suffix.substr(0, at), first, true);
+                    size_t n = 0;
+                    while (n < head.size() && n < toks.size() && head[n] == toks[n]) { n++; }
+                    have = use_prefix(toks, n, seq);
+                    n_past = (llama_pos) have;
+                }
+            }
+            const std::vector<llama_token> rest(toks.begin() + (std::ptrdiff_t) have, toks.end());
+            if (decode_tokens(rest, seq, n_past, true) != 0) { throw EngineError{"failed", "the prompt did not run"}; }
         }
         sl.n_past = n_past;
         if (r->mixed) {
@@ -1330,7 +1413,8 @@ struct EngineImpl {
                 if (!r->conv.empty()) { slots[r->slot].conv = r->conv; }
                 else { clear_seq(r->slot); }
                 build_messages(*r);
-                common_params_sampling sp = text_sampling(!r->mixed);
+                const std::string tf = r->cap == "transform" ? r->options.value("transformation", std::string()) : "";
+                common_params_sampling sp = text_sampling(!r->mixed, tf == "fix" || tf == "translate");
                 r->smpl = common_sampler_init(model, sp);
                 r->st = St::Prefill;
                 start_job(r, [this, r]() { prefill(r); });
