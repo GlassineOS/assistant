@@ -110,6 +110,15 @@ int main() {
     CHECK(text_language("\u041d\u0435\u0431\u043e \u0441\u0438\u043d\u0435\u0435") == "ru");
     CHECK(text_language("\u7a7a\u306f\u9752\u3044\u3067\u3059") == "ja");
     CHECK(text_language("\u5929\u7a7a\u662f\u84dd\u8272\u7684") == "zh");
+    // short messages, with typos too
+    CHECK(text_language("Wir trefen uns morgen um acht Ur am Banhof.") == "de");
+    CHECK(text_language("Bitte ruf mich zur\u00fcck, wenn du Zeit hast.") == "de");
+    CHECK(text_language("Schick mir bitte die Unterlagen bis Freitag.") == "de");
+    CHECK(text_language("Thank you very much for your quick answer.") == "en");
+    CHECK(text_language("I am so late, was in the train.") == "en");
+    CHECK(text_language("Merci beaucoup pour ta r\u00e9ponse rapide.") == "fr");
+    CHECK(text_language("\u00bfPuedes comprar leche y pan, por favor?") == "es");
+    CHECK(text_language("Dzi\u0119kuj\u0119 za szybk\u0105 odpowied\u017a.") == "pl");
     CHECK(text_language("Kaffee").empty());
     CHECK(text_language("").empty());
     CHECK(text_language("12:30, 4 + 4 = 8").empty());

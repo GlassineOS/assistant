@@ -231,8 +231,8 @@ there: an encoder file that is missing is a capability that is left out of `hell
   1.4 MB each), and later requests start from it. The answers are the same.
   `GLASSINE_ENGINE_NO_PREFIX=1` in the engine's environment turns it off.
 - **`fix`, `rewrite`, `summarize`, `shorten` and `bullets` name the text's language** in the
-  instruction ("the following German text … Answer in German."), found from its script or its
-  common words, and send it in one message with the text. Without that the model often answers in
+  instruction ("the following German text … Answer in German."), found from its script, its
+  common words and the letters only that language writes, and send it in one message with the text. Without that the model often answers in
   English. English and unclear texts get the instruction as a system message without a name, and
   so do requests that carry `bounds.languages`.
 - **No tool calls.** The token that opens one is never sampled: nobody here offers tools, and small

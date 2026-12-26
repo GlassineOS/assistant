@@ -414,6 +414,28 @@ nearest value. Alone, that rounding takes plain Q4_0 from 0.108 / 0.210 to 0.075
 - **Drafting with model G:** four tokens cost 1.74× one (M: 2.0×), but the trained head guesses
   right only half the time and costs 35–50 ms per token around it: still no gain (§13).
 
+## 18. Balanced training texts: run J, and what it broke (2026-12-26)
+
+- **Training texts.** Up to run H most chat rows came from a few fixed app instructions, in few
+  languages. Run J uses varied prompts written by people (Aya, OpenAssistant; both Apache-2.0), balanced over
+  16 languages and answered by the original, for the rounding samples and the training alike.
+- **Closer to the original in every language:** KL on unseen chats −18.8 % against H (95 % range
+  −22.5 to −15.5), on unseen web text −15.2 % (−18.6 to −12.2). Invented German words: no clear
+  change with the shipped sampling (J − H −0.7 per 1000, −2.4 to +1.0).
+- **The makers' sampling** (always the likeliest word, no penalties) invents fewer words but gets
+  stuck in long answers: more than 30 % repeated phrases in 16 of 100 German and 3 of 100
+  English answers of up to 1024 tokens (the original: 7 and 1); with our sampling 0 and 0. Ours stays.
+- **Found only on the tablet:** a short German sentence to correct came back in English. 150 short
+  sentences (25 to 90 characters) with typos, answers in English: H 7, J 14, original 6. All of
+  them were texts whose language the engine did not find; where it did, 0 of 118. The correction
+  test had only paragraphs. **Test short texts too.**
+- **Fix in the engine:** longer word lists and the letters only one language writes. Short
+  sentences with typos recognized, before and after: German 72 and 88 %, French 56 and 77 %,
+  Spanish 50 and 67 %, Italian 69 and 81 %, Portuguese 50 and 90 %, Polish 48 and 93 %. Answers in
+  English with J: 14 before, 3 after.
+
+**Decision:** J replaces H, with the engine fix.
+
 ## Open
 
 - **Next for the training data:** a clean image set (charts and documents we render
@@ -421,8 +443,9 @@ nearest value. Alone, that rounding takes plain Q4_0 from 0.108 / 0.210 to 0.075
   No new retraining run until the alternatives to the current method are discussed.
 - The weak summaries (§14).
 - The attention layers (4-bit, 24 % of the bytes per token) at fewer bits.
-- Fewer invented words: an end-to-end pass over model H, more rows per language for the rounding;
-  below the original's own rate only with a check outside the model (a dictionary while writing).
+- Fewer invented words: below the original's own rate only with a check outside the model (a
+  dictionary while writing).
+- Short texts whose language stays unclear still go without a name (§18).
 - The engine's `max_step_ms` promise (200 ms) does not hold on the tablet: a step of 8 tokens
   takes ~1 s; the service tolerates it (grace period). Either promise less or step shorter.
 - Power: the top clocks always on; gating them by the power profile is not built.
