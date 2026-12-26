@@ -35,21 +35,71 @@ static uint32_t code_point(const std::string & s, size_t i, size_t n) {
 }
 
 std::string text_language(const std::string & text) {
-    // words that are frequent in one language and rare or absent in the others
+    // words that are frequent in the language, typical short messages included; one that several of the languages
+    // share counts less for each of them
     static const std::vector<std::pair<const char *, const char *>> WORDS = {
-        {"de", "der die das und ist nicht mit für auf den von zu sich auch als wird sind dem des ein eine einen einer im ich wir sie es bei nach oder aber wie wenn haben hat war kann"},
-        {"en", "the and of to in is that it for with was on are be this by from at have has not you we they which or an as will can"},
-        {"fr", "les des est une dans pour qui sur pas au avec sont du le et il elle nous vous ce cette aux par plus mais ou je était être"},
-        {"es", "los las el del por con para una es se su al como más pero fue son está lo y este esta que ha muy también"},
-        {"it", "il di che è della per una con del sono gli nel alla dei le non si anche più ma questo questa delle da ha lo al"},
-        {"pt", "não uma os do da em para com que as dos por mais foi ao são também na no um das seu sua pelo pela você é ou"},
-        {"nl", "het een van en de dat niet zijn op te voor met aan er ook maar bij wordt naar om worden deze heeft ik je"},
-        {"pl", "się na jest nie w do że z to o jak ale po przez od dla oraz są był które który tym co"},
-        {"sv", "och att det som en är på för av med den till inte har om ett jag var men från"},
-        {"da", "og at det som en er på for af med den til ikke har om et jeg var men fra blev"},
-        {"tr", "ve bir bu için ile da de çok olarak daha gibi olan ne kadar ama sonra değil en"},
-        {"id", "yang dan di dengan untuk dari ini itu dalam tidak pada adalah akan ke oleh juga atau karena bisa saya"},
-        {"vi", "của và là các không có được cho một trong những với người này đã để khi tôi đến như"},
+        {"de",
+         "der die das und ist nicht mit für auf den von zu sich auch als wird sind dem des ein eine einen einer im ich wir sie "
+         "es bei nach oder aber wie wenn haben hat war kann uns uhr du dich dir mir mich ihr ihre ihnen am um zum zur vom noch "
+         "nur schon wurde wurden werden durch über unter bis dass heute morgen gestern mein meine meinen dein deine sein seine "
+         "ab kein keine sehr dann wo wann warum was bitte danke vielen dank wieder mehr nächste hast habe bin bist er man vor "
+         "aus an hier diese dieser dieses jedoch etwa sowie zwischen gegen ohne alle immer muss müssen soll will möchte gibt"},
+        {"en",
+         "the and of to in is that it for with was on are be this by from at have has not you we they which or an as will can my "
+         "your am me our his her she he do does did what how when where please there been would could should were but if so no "
+         "yes all its their than then into out up about more just don i m s"},
+        {"fr",
+         "les des est une dans pour qui sur pas au avec sont du le la de et un il elle nous vous ce cette aux par plus mais ou "
+         "je était être à en que ne se son sa ses mon ma mes ton ta tes votre notre leur tu on y ont fait avez suis merci "
+         "bonjour très bien demain hier aujourd c d l j qu n s où comment quand pourquoi elles ils été entre sans sous chez "
+         "comme tout tous"},
+        {"es",
+         "los las el la de y en que un del por con para una es se su al como más pero fue son está lo este esta ha muy también "
+         "no mi mis tu sus me te nos le les si sí ya hay qué cómo cuándo dónde gracias hola mañana hoy ayer sin sobre entre "
+         "hasta desde cuando donde porque fueron era están tiene puede yo él ella"},
+        {"it",
+         "il di che è della per una con del sono gli nel alla dei le non si anche più ma questo questa delle da ha lo al la un e "
+         "in i mi ti ci vi mio mia tuo tua suo sua grazie ciao domani oggi ieri come quando dove perché se dal dalla nella sul "
+         "sulla ai agli degli era essere stato molto tra fra ho hai abbiamo io lei lui"},
+        {"pt",
+         "não uma os do da em para com que as dos por mais foi ao são também na no um das seu sua pelo pela você é ou o a e de "
+         "eu meu minha me te se está estão muito obrigado obrigada amanhã hoje ontem como quando onde porque mas já nos nas à às "
+         "ele ela isso este esta entre sem até foram era ser tem"},
+        {"nl",
+         "het een van en de dat niet zijn op te voor met aan er ook maar bij wordt naar om worden deze heeft ik je is in die als "
+         "was door over uit dan nog wel mijn jouw jij wij we ze hij zij u hebben heb kan kun zal morgen vandaag gisteren graag "
+         "dank geen waar wanneer hoe wat waarom werd tot tussen veel"},
+        {"pl",
+         "się na jest nie w do że z to o jak ale po przez od dla oraz są był które który tym co i a za ze mi mnie ci cię mój "
+         "moja twój jutro dziś dzisiaj wczoraj dziękuję proszę czy kiedy gdzie dlaczego była było być może tylko bardzo już tego "
+         "tej jego jej ich która roku przy pod nad lub"},
+        {"sv",
+         "och att det som en är på för av med den till inte har om ett jag var men från i vi du kan ska de han hon min mitt din "
+         "mig dig imorgon idag igår tack hur när där varför vad eller efter vid över under också så blev sin sina kommer"},
+        {"da",
+         "og at det som en er på for af med den til ikke har om et jeg var men fra blev i vi du kan skal de han hun min mit din "
+         "mig dig dag går tak hvordan hvornår hvor hvorfor hvad eller efter ved over under også så sin sine kommer der blive"},
+        {"tr",
+         "ve bir bu için ile da de çok olarak daha gibi olan ne kadar ama sonra değil en ben sen o biz siz mi mı mu mü yarın "
+         "bugün dün teşekkür teşekkürler lütfen nasıl zaman nerede neden var yok her şey iyi oldu ya benim senin"},
+        {"id",
+         "yang dan di dengan untuk dari ini itu dalam tidak pada adalah akan ke oleh juga atau karena bisa saya kamu anda kita "
+         "kami mereka dia ia ada sudah belum besok kemarin terima kasih tolong bagaimana kapan mana mengapa apa telah menjadi "
+         "sebagai lebih seperti sangat para"},
+        {"vi",
+         "của và là các không có được cho một trong những với người này đã để khi tôi đến như bạn ở từ ngày mai hôm nay cảm ơn "
+         "thế nào đâu tại sao gì thì mà ra vào cũng sẽ nhiều rất về hay"},
+    };
+    // letters that of these languages (almost) only this one writes
+    static const std::vector<std::pair<const char *, const char *>> LETTERS = {
+        {"de", "ß"},
+        {"es", "ñ¿¡"},
+        {"pt", "ãõ"},
+        {"pl", "łąęśżźćń"},
+        {"da", "øæ"},
+        {"tr", "ğış"},
+        {"vi", "ơưđăạảấầẩẫậắằẳẵặẹẻẽếềểễệỉịọỏốồổỗộớờởỡợụủứừửữựỳỵỷỹ"},
+        {"fr", "œ"},
     };
     std::map<std::string, size_t> script;
     size_t letters = 0;
@@ -74,17 +124,26 @@ std::string text_language(const std::string & text) {
         std::istringstream in(WORDS[l].second);
         for (std::string w; in >> w;) { langs[w].push_back(l); }
     }
-    std::vector<size_t> hits(WORDS.size(), 0);
+    std::vector<double> score(WORDS.size(), 0.0);
     std::istringstream in(latin);
     for (std::string w; in >> w;) {
         auto it = langs.find(w);
-        if (it != langs.end()) { for (size_t l : it->second) { hits[l]++; } }
+        if (it != langs.end()) { for (size_t l : it->second) { score[l] += 1.0 + 1.0 / (double) it->second.size(); } }
     }
-    const size_t best = (size_t) (std::max_element(hits.begin(), hits.end()) - hits.begin());
-    size_t second = 0;
-    for (size_t l = 0; l < hits.size(); l++) { if (l != best) { second = std::max(second, hits[l]); } }
+    for (auto & [code, set] : LETTERS) {
+        size_t n = 0;
+        const std::string all = set;
+        for (size_t i = 0; i < all.size(); i += cp_len((unsigned char) all[i])) {
+            const std::string c = all.substr(i, cp_len((unsigned char) all[i]));
+            for (size_t p = text.find(c); p != std::string::npos; p = text.find(c, p + c.size())) { n++; }
+        }
+        for (size_t l = 0; l < WORDS.size(); l++) { if (n && std::string(WORDS[l].first) == code) { score[l] += (double) std::min<size_t>(n, 3) * 1.5; } }
+    }
+    const size_t best = (size_t) (std::max_element(score.begin(), score.end()) - score.begin());
+    double second = 0;
+    for (size_t l = 0; l < score.size(); l++) { if (l != best) { second = std::max(second, score[l]); } }
     // a wrong name would make the model translate: rather none
-    return hits[best] >= 2 && hits[best] * 2 >= second * 3 ? WORDS[best].first : "";
+    return score[best] >= 2.0 && score[best] >= second * 1.5 ? WORDS[best].first : "";
 }
 
 size_t utf8_complete_prefix(const std::string & s) {
