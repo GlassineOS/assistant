@@ -26,6 +26,12 @@ pub struct Thumb {
     pub grey: Arc<Vec<u8>>,
 }
 
+impl Thumb {
+    pub fn new(w: u32, h: u32, grey: Vec<u8>) -> Thumb {
+        Thumb { id: NEXT.fetch_add(1, Ordering::Relaxed), w, h, grey: Arc::new(grey) }
+    }
+}
+
 impl PartialEq for Thumb {
     fn eq(&self, o: &Thumb) -> bool {
         self.id == o.id
@@ -70,7 +76,7 @@ fn thumb_of(img: &DynamicImage) -> Thumb {
     } else {
         img.resize(THUMB_PX, THUMB_PX, FilterType::Triangle).to_luma8()
     };
-    Thumb { id: NEXT.fetch_add(1, Ordering::Relaxed), w: t.width(), h: t.height(), grey: Arc::new(t.into_raw()) }
+    Thumb::new(t.width(), t.height(), t.into_raw())
 }
 
 /// Reads an image from bytes (a PNG or JPEG file).

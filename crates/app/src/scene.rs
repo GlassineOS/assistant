@@ -146,6 +146,27 @@ pub enum Action {
     ModelStop,
     /// open the licence text
     ModelLicense,
+    /// the side panel is shown or hidden
+    Panel,
+    /// the panel itself: takes the tap, does nothing
+    PanelBlank,
+    /// open the conversation of row `i`
+    Open(usize),
+    /// what else row `i` offers
+    RowMore(usize),
+    Rename,
+    Delete,
+    TitleField,
+    RenameYes,
+    DeleteYes,
+    /// no, or cancel, to what the panel asks
+    PanelNo,
+    KeepHistory,
+    DeleteAll,
+    DeleteAllYes,
+    /// the list a page up or down
+    Newer,
+    Older,
 }
 
 /// A stroke of the pen, to draw as a line.
@@ -201,7 +222,13 @@ pub trait Measure {
 pub struct View<'a> {
     pub chat: &'a Chat,
     pub input: &'a str,
+    /// where the caret stands in `input`
+    pub caret: usize,
+    /// the part of `input` that is still pending (underlined)
+    pub pending: (usize, usize),
     pub focused: bool,
+    /// the bar has the button that shows the side panel
+    pub menu: bool,
     pub scroll: f64,
     pub w: f64,
     pub h: f64,
@@ -219,6 +246,128 @@ pub struct Scene {
     pub window: Rect,
     /// where the pen writes (the writing area), when it is open
     pub pad: Option<Rect>,
+    /// the lines of the question field, to find the place of a tap and the line above
+    pub field: FieldLines,
+}
+
+/// Where the question's lines are drawn.
+#[derive(Clone, Debug, Default)]
+pub struct FieldLines {
+    pub x: f64,
+    /// the top of line `first`
+    pub y: f64,
+    pub lh: f64,
+    pub first: usize,
+    /// the bytes of each line
+    pub lines: Vec<(usize, usize)>,
+}
+
+impl FieldLines {
+    /// The place in `text` nearest to `x` on line `line`.
+    fn on_line(&self, m: &mut dyn Measure, text: &str, line: usize, x: f64) -> usize {
+        let Some(&(a, b)) = self.lines.get(line) else { return text.len() };
+        let (Some(l), last) = (text.get(a..b), line + 1 == self.lines.len()) else { return text.len() };
+        let mut best = (f64::MAX, a);
+        for i in l.char_indices().map(|(i, _)| i).chain(last.then_some(l.len())) {
+            let d = (self.x + m.width(FontKind::Body, &l[..i]) - x).abs();
+            if d < best.0 {
+                best = (d, a + i);
+            }
+        }
+        best.1
+    }
+
+    /// The place in `text` a tap at `x`, `y` means.
+    pub fn at(&self, m: &mut dyn Measure, text: &str, x: f64, y: f64) -> usize {
+        let k = ((y - self.y) / self.lh.max(1.0)).floor().max(0.0) as usize;
+        let line = (self.first + k).min(self.lines.len().saturating_sub(1));
+        self.on_line(m, text, line, x)
+    }
+
+    /// The place one line above or below `caret`; the start or the end of the text at its edge.
+    pub fn vertical(&self, m: &mut dyn Measure, text: &str, caret: usize, down: bool) -> usize {
+        let line = caret_line(&self.lines, caret);
+        if down && line + 1 >= self.lines.len() {
+            return text.len();
+        }
+        if !down && line == 0 {
+            return 0;
+        }
+        let a = self.lines[line].0;
+        let x = self.x + m.width(FontKind::Body, text.get(a..caret).unwrap_or(""));
+        self.on_line(m, text, if down { line + 1 } else { line - 1 }, x)
+    }
+}
+
+/// The lines of a text that is being edited, as byte ranges that leave nothing out: a line may
+/// end in spaces wider than the field, a word longer than a line is broken.
+pub fn edit_lines(m: &mut dyn Measure, font: FontKind, text: &str, width: f64) -> Vec<(usize, usize)> {
+    let mut out = Vec::new();
+    let mut at = 0;
+    for para in text.split_inclusive('\n') {
+        let end = at + para.len();
+        let mut start = at;
+        let mut word = at;
+        for piece in para.split_inclusive(char::is_whitespace) {
+            let stop = word + piece.trim_end().len();
+            if m.width(font, &text[start..stop]) > width {
+                if word > start {
+                    out.push((start, word));
+                    start = word;
+                }
+                while m.width(font, &text[start..stop]) > width {
+                    let fits = |m: &mut dyn Measure, e: usize| m.width(font, &text[start..e]) <= width;
+                    let mut cut = start;
+                    for (i, c) in text[start..stop].char_indices() {
+                        let e = start + i + c.len_utf8();
+                        if i > 0 && !fits(m, e) {
+                            break;
+                        }
+                        cut = e;
+                    }
+                    if cut >= stop {
+                        break;
+                    }
+                    out.push((start, cut));
+                    start = cut;
+                }
+            }
+            word += piece.len();
+        }
+        out.push((start, end));
+        at = end;
+    }
+    if text.is_empty() || text.ends_with('\n') {
+        out.push((at, at));
+    }
+    out
+}
+
+/// The line the caret stands on: at a wrap, the start of the next one.
+pub fn caret_line(lines: &[(usize, usize)], caret: usize) -> usize {
+    lines.iter().rposition(|l| l.0 <= caret).unwrap_or(0)
+}
+
+/// Everything `dx` further right. The pen's strokes stay: they are where they were written.
+pub fn shift_scene(mut s: Scene, dx: f64) -> Scene {
+    for it in &mut s.items {
+        match &mut it.shape {
+            Shape::Ink(_) => continue,
+            Shape::Fill(r) | Shape::Box(r, _) | Shape::Bar(r, _) | Shape::Thumb(r, _) => r.x += dx,
+            Shape::Text { x, .. } => *x += dx,
+            Shape::Icon { cx, .. } => *cx += dx,
+        }
+        it.bounds.x += dx;
+    }
+    for (r, _) in &mut s.hits {
+        r.x += dx;
+    }
+    if let Some(p) = &mut s.pad {
+        p.x += dx;
+    }
+    s.viewport.x += dx;
+    s.field.x += dx;
+    s
 }
 
 /// Greedy wrapping into lines of at most `width`; a word longer than a line is broken. Empty
@@ -276,17 +425,36 @@ pub fn wrap(m: &mut dyn Measure, font: FontKind, text: &str, width: f64) -> Vec<
     out
 }
 
-struct B<'a> {
-    m: &'a mut dyn Measure,
-    items: Vec<Item>,
+/// Collects the items of a scene.
+pub struct Builder<'a> {
+    pub m: &'a mut dyn Measure,
+    pub items: Vec<Item>,
     viewport: Rect,
     /// content y -> window y
     shift: f64,
 }
 
-impl B<'_> {
+impl<'a> Builder<'a> {
+    pub fn new(m: &'a mut dyn Measure) -> Builder<'a> {
+        Builder { m, items: Vec::new(), viewport: Rect::default(), shift: 0.0 }
+    }
+    pub fn fill(&mut self, r: Rect) {
+        self.push(false, Shape::Fill(r), r);
+    }
+    pub fn bar(&mut self, r: Rect, c: Colour) {
+        self.push(false, Shape::Bar(r, c), Rect::new(r.x - 1.0, r.y - 1.0, r.w + 2.0, r.h + 2.0));
+    }
     #[allow(clippy::too_many_arguments)]
-    fn text_item(&mut self, in_view: bool, x: f64, y: f64, text: &str, font: FontKind, colour: Colour, centre: bool) {
+    pub fn text_item(
+        &mut self,
+        in_view: bool,
+        x: f64,
+        y: f64,
+        text: &str,
+        font: FontKind,
+        colour: Colour,
+        centre: bool,
+    ) {
         let w = self.m.width(font, text);
         let h = self.m.line_height(font);
         let left = if centre { x - w / 2.0 } else { x };
@@ -294,7 +462,7 @@ impl B<'_> {
         self.push(in_view, Shape::Text { x, y, text: text.to_string(), font, colour, centre }, bounds);
     }
 
-    fn push(&mut self, in_view: bool, shape: Shape, bounds: Rect) {
+    pub fn push(&mut self, in_view: bool, shape: Shape, bounds: Rect) {
         // what is outside the viewport is not in the scene: it can't change what is seen
         if in_view && !bounds.intersects(&self.viewport) {
             return;
@@ -302,7 +470,7 @@ impl B<'_> {
         self.items.push(Item { in_view, shape, bounds });
     }
 
-    fn boxed(&mut self, in_view: bool, r: Rect, kind: BoxKind) {
+    pub fn boxed(&mut self, in_view: bool, r: Rect, kind: BoxKind) {
         // shadows, borders and rings of a voice reach outside the rectangle
         let bounds = Rect::new(r.x - BOX_REACH, r.y - BOX_REACH, r.w + 2.0 * BOX_REACH, r.h + 2.0 * BOX_REACH);
         self.push(in_view, Shape::Box(r, kind), bounds);
@@ -310,13 +478,13 @@ impl B<'_> {
 }
 
 /// A button with a centred label; the hit is registered by the caller.
-fn button(b: &mut B, r: Rect, label: &str, kind: BoxKind, colour: Colour) {
+pub fn button(b: &mut Builder, r: Rect, label: &str, kind: BoxKind, colour: Colour) {
     b.boxed(false, r, kind);
     let bh = b.m.line_height(FontKind::Button);
     b.text_item(false, r.x + r.w / 2.0, r.y + (r.h - bh) / 2.0, label, FontKind::Button, colour, true);
 }
 
-fn button_w(m: &mut dyn Measure, label: &str) -> f64 {
+pub fn button_w(m: &mut dyn Measure, label: &str) -> f64 {
     (m.width(FontKind::Button, label) + 36.0).max(72.0)
 }
 
@@ -332,10 +500,10 @@ pub fn build(m: &mut dyn Measure, v: &View) -> Scene {
     let btn_label = if stoppable { "Stop" } else { "Send" };
     let btn_w = (m.width(FontKind::Button, "Send").max(m.width(FontKind::Button, "Stop")) + 36.0).max(88.0);
     let field_w = (w - 2.0 * PAD - btn_w - GAP).max(40.0);
-    let in_lines = {
-        let l = wrap(m, FontKind::Body, v.input, field_w - 2.0 * CARD_PAD);
-        l[l.len().saturating_sub(INPUT_LINES)..].to_vec()
-    };
+    let lines = edit_lines(m, FontKind::Body, v.input, field_w - 2.0 * CARD_PAD - 3.0);
+    // the last lines show, or those from the caret's on
+    let first_in = lines.len().saturating_sub(INPUT_LINES).min(caret_line(&lines, v.caret));
+    let in_lines = &lines[first_in..(first_in + INPUT_LINES).min(lines.len())];
     let n_in = in_lines.len().max(1) as f64;
     let field_h = (n_in * lh + 2.0 * CARD_PAD - 4.0).max(TAP);
     let small = m.line_height(FontKind::Small);
@@ -353,7 +521,7 @@ pub fn build(m: &mut dyn Measure, v: &View) -> Scene {
     let zone_y = (h - zone_h).max(BAR_H);
     let viewport = Rect::new(0.0, BAR_H, w, (zone_y - BAR_H).max(0.0));
 
-    let mut b = B { m, items: Vec::new(), viewport, shift: viewport.y - v.scroll };
+    let mut b = Builder { m, items: Vec::new(), viewport, shift: viewport.y - v.scroll };
     b.push(false, Shape::Fill(window), window);
 
     // ---- the conversation ----
@@ -486,7 +654,14 @@ pub fn build(m: &mut dyn Measure, v: &View) -> Scene {
 
     // ---- the bar on top ----
     let th = b.m.line_height(FontKind::Title);
-    b.text_item(false, PAD, (BAR_H - th) / 2.0, "Assistant", FontKind::Title, Colour::Ink, false);
+    let title_x = if v.menu {
+        let r = crate::panel::menu_rect();
+        crate::panel::menu_button(&mut b, r);
+        hits.push((r, Action::Panel));
+        r.right() + 12.0
+    } else {
+        PAD
+    };
     let new_w = button_w(b.m, "New");
     let new_r = Rect::new(w - PAD - new_w, (BAR_H - TAP) / 2.0, new_w, TAP);
     button(&mut b, new_r, "New", BoxKind::Button, Colour::Ink);
@@ -502,6 +677,9 @@ pub fn build(m: &mut dyn Measure, v: &View) -> Scene {
         if c.aloud { Colour::OnPrimary } else { Colour::Ink },
     );
     hits.push((aloud_r, Action::Aloud));
+    if title_x + b.m.width(FontKind::Title, "Assistant") + 8.0 <= aloud_r.x {
+        b.text_item(false, title_x, (BAR_H - th) / 2.0, "Assistant", FontKind::Title, Colour::Ink, false);
+    }
     b.push(false, Shape::Bar(Rect::new(0.0, BAR_H - 1.0, w, 1.0), Colour::Sub), Rect::new(0.0, BAR_H - 1.0, w, 1.0));
 
     // ---- the input zone ----
@@ -614,6 +792,7 @@ pub fn build(m: &mut dyn Measure, v: &View) -> Scene {
     let field = Rect::new(PAD, zy, field_w, field_h);
     b.boxed(false, field, BoxKind::Field);
     hits.push((field, Action::Field));
+    let (tx0, ty0) = (field.x + CARD_PAD, field.y + (field_h - n_in * lh) / 2.0 + 2.0);
     if c.listening {
         b.text_item(
             false,
@@ -636,18 +815,28 @@ pub fn build(m: &mut dyn Measure, v: &View) -> Scene {
                 false,
             );
         }
-        let ty0 = field.y + (field_h - n_in * lh) / 2.0 + 2.0;
-        for (k, l) in in_lines.iter().enumerate() {
+        for (k, &(a, e)) in in_lines.iter().enumerate() {
+            let l = v.input[a..e].trim_end();
+            let y = ty0 + k as f64 * lh;
             if !l.is_empty() {
-                b.text_item(false, field.x + CARD_PAD, ty0 + k as f64 * lh, l, FontKind::Body, Colour::Ink, false);
+                b.text_item(false, tx0, y, l, FontKind::Body, Colour::Ink, false);
+            }
+            let (pa, pe) = (v.pending.0.max(a), v.pending.1.min(e));
+            if pa < pe {
+                let x = tx0 + b.m.width(FontKind::Body, &v.input[a..pa]);
+                let pw = b.m.width(FontKind::Body, &v.input[pa..pe]);
+                b.bar(Rect::new(x, y + lh - 4.0, pw, 1.0), Colour::Ink);
             }
         }
         if v.focused {
-            let lw = in_lines.last().map(|l| b.m.width(FontKind::Body, l)).unwrap_or(0.0);
-            let r = Rect::new(field.x + CARD_PAD + lw + 1.0, ty0 + (n_in - 1.0) * lh, 2.0, lh - 4.0);
-            b.push(false, Shape::Bar(r, Colour::Ink), Rect::new(r.x - 1.0, r.y - 1.0, r.w + 2.0, r.h + 2.0));
+            let k = caret_line(&lines, v.caret).saturating_sub(first_in);
+            let lw = b.m.width(FontKind::Body, &v.input[lines[first_in + k].0..v.caret]);
+            // spaces at the end of a line may be wider than the field
+            let x = (tx0 + lw + 1.0).min(field.right() - CARD_PAD);
+            b.bar(Rect::new(x, ty0 + k as f64 * lh, 2.0, lh - 4.0), Colour::Ink);
         }
     }
+    let field_lines = FieldLines { x: tx0, y: ty0, lh, first: first_in, lines };
     let btn = Rect::new(w - PAD - btn_w, field.bottom() - TAP, btn_w, TAP);
     let pen_text = c.pen.as_ref().is_some_and(|p| !p.text.trim().is_empty());
     let ready = stoppable || !v.input.trim().is_empty() || pen_text || !c.images.is_empty();
@@ -661,15 +850,20 @@ pub fn build(m: &mut dyn Measure, v: &View) -> Scene {
     hits.push((btn, Action::SendStop));
     zy += field_h + 8.0;
     // the tools: pen, microphone (held), image, screenshot
-    let tw = (w - 2.0 * PAD - 3.0 * GAP) / 4.0;
     let tools: [(Action, &str, bool); 4] = [
         (Action::Pen, "Pen", c.pen.is_some()),
         (Action::Mic, if c.listening { "Listening…" } else { "Hold to talk" }, c.listening),
         (Action::Image, "Image", false),
         (Action::Screenshot, "Screenshot", false),
     ];
-    for (k, (a, label, on)) in tools.iter().enumerate() {
-        let r = Rect::new(PAD + k as f64 * (tw + GAP), zy, tw, TAP);
+    // each as wide as its words need, the rest of the row shared evenly (the microphone's keeps
+    // its width while it listens)
+    let need = ["Pen", "Hold to talk", "Image", "Screenshot"].map(|l| b.m.width(FontKind::Button, l));
+    let spare = (w - 2.0 * PAD - 3.0 * GAP - need.iter().sum::<f64>()) / 4.0;
+    let mut tx = PAD;
+    for ((a, label, on), need) in tools.iter().zip(need) {
+        let r = Rect::new(tx, zy, need + spare, TAP);
+        tx = r.right() + GAP;
         button(
             &mut b,
             r,
@@ -680,7 +874,7 @@ pub fn build(m: &mut dyn Measure, v: &View) -> Scene {
         hits.push((r, *a));
     }
 
-    Scene { items: b.items, hits, viewport, content_h, window, pad: pad_rect }
+    Scene { items: b.items, hits, viewport, content_h, window, pad: pad_rect, field: field_lines }
 }
 
 /// The screen of a first start without a model (spec 002 Scenario 7): what is on offer with its
@@ -692,7 +886,7 @@ pub fn build_setup(m: &mut dyn Measure, st: &ModelState, notice: Option<&str>, w
     let viewport = Rect::new(0.0, BAR_H, w, (h - BAR_H).max(0.0));
     let lh = m.line_height(FontKind::Body) * 1.3;
     let small = m.line_height(FontKind::Small) * 1.25;
-    let mut b = B { m, items: Vec::new(), viewport, shift: 0.0 };
+    let mut b = Builder { m, items: Vec::new(), viewport, shift: 0.0 };
     let mut hits = Vec::new();
     b.push(false, Shape::Fill(window), window);
     let th = b.m.line_height(FontKind::Title);
@@ -701,7 +895,7 @@ pub fn build_setup(m: &mut dyn Measure, st: &ModelState, notice: Option<&str>, w
 
     let cw = w - 2.0 * PAD;
     let mut y = BAR_H + 20.0;
-    let lines = |b: &mut B, y: &mut f64, text: &str, font: FontKind, colour: Colour, step: f64| {
+    let lines = |b: &mut Builder, y: &mut f64, text: &str, font: FontKind, colour: Colour, step: f64| {
         for l in wrap(b.m, font, text, cw) {
             if !l.is_empty() {
                 b.text_item(false, PAD, *y, &l, font, colour, false);
@@ -835,7 +1029,15 @@ pub fn build_setup(m: &mut dyn Measure, st: &ModelState, notice: Option<&str>, w
         y += 14.0;
         lines(&mut b, &mut y, n, FontKind::Small, Colour::Ink, small);
     }
-    Scene { items: b.items, hits, viewport: Rect::new(0.0, BAR_H, w, 0.0), content_h: 0.0, window, pad: None }
+    Scene {
+        items: b.items,
+        hits,
+        viewport: Rect::new(0.0, BAR_H, w, 0.0),
+        content_h: 0.0,
+        window,
+        pad: None,
+        field: FieldLines::default(),
+    }
 }
 
 /// The least and the most the conversation scrolls: it may scroll until its end is in the
@@ -935,7 +1137,18 @@ mod tests {
     }
 
     fn view<'a>(chat: &'a Chat, input: &'a str) -> View<'a> {
-        View { chat, input, focused: false, scroll: 0.0, w: 400.0, h: 600.0, compose: &NO_COMPOSE }
+        View {
+            chat,
+            input,
+            caret: input.len(),
+            pending: (0, 0),
+            focused: false,
+            menu: true,
+            scroll: 0.0,
+            w: 400.0,
+            h: 600.0,
+            compose: &NO_COMPOSE,
+        }
     }
 
     #[test]
@@ -991,6 +1204,83 @@ mod tests {
         for r in &d {
             assert!(r.y >= a.viewport.bottom(), "inside the input zone: {r:?}");
         }
+    }
+
+    #[test]
+    fn an_edited_text_keeps_every_character_in_its_lines() {
+        let mut m = fixed();
+        for text in ["", "one two  three ", "abcdefghijkl mn", "a\nbc\n", "Straße über  alles   ", "     "] {
+            let l = edit_lines(&mut m, FontKind::Body, text, 40.0);
+            assert_eq!(l.first().unwrap().0, 0, "{text:?}");
+            assert_eq!(l.last().unwrap().1, text.len(), "{text:?}");
+            assert!(l.windows(2).all(|p| p[0].1 == p[1].0), "{text:?}: {l:?}");
+            for (a, b) in &l {
+                assert!(m.width(FontKind::Body, text[*a..*b].trim_end()) <= 40.0, "{text:?}: {l:?}");
+            }
+        }
+        assert_eq!(edit_lines(&mut m, FontKind::Body, "one two three", 40.0), [(0, 4), (4, 8), (8, 13)]);
+    }
+
+    #[test]
+    fn the_caret_stands_where_the_text_is_edited() {
+        let mut m = fixed();
+        let chat = Chat::default();
+        let long = "word ".repeat(200);
+        let caret = |s: &Scene| {
+            s.items.iter().find_map(|i| match i.shape {
+                Shape::Bar(r, Colour::Ink) if r.w == 2.0 && r.y > s.viewport.bottom() => Some(r),
+                _ => None,
+            })
+        };
+        let at =
+            |m: &mut Fixed, text: &str, caret: usize| build(m, &View { caret, focused: true, ..view(&chat, text) });
+        let a = caret(&at(&mut m, "Hello", 5)).unwrap();
+        let b = caret(&at(&mut m, "Hello", 2)).unwrap();
+        assert_eq!(a.x - b.x, 3.0 * 8.0);
+        assert_eq!(caret(&at(&mut m, "Hello ", 6)).unwrap().x - a.x, 8.0, "a space moves the caret");
+        // the caret's line shows, also above the last four
+        for c in [0, 300, long.len()] {
+            let s = at(&mut m, &long, c);
+            let r = caret(&s).expect("the caret shows");
+            let f = s.hits.iter().find(|h| h.1 == Action::Field).unwrap().0;
+            assert!(r.y >= f.y && r.bottom() <= f.bottom() + 1.0, "{r:?} in {f:?}");
+        }
+    }
+
+    #[test]
+    fn a_tap_and_the_arrows_find_their_place() {
+        let mut m = fixed();
+        let chat = Chat::default();
+        let text = "word ".repeat(20);
+        let s = build(&mut m, &View { focused: true, ..view(&chat, &text) });
+        let f = &s.field;
+        for want in [0, 3, 7, 60, text.len()] {
+            let l = caret_line(&f.lines, want);
+            if l < f.first {
+                continue;
+            }
+            let x = f.x + (want - f.lines[l].0) as f64 * 8.0 + 2.0;
+            let y = f.y + (l - f.first) as f64 * f.lh + 3.0;
+            assert_eq!(f.at(&mut m, &text, x, y), want);
+        }
+        let n = f.lines[0].1;
+        assert_eq!(f.vertical(&mut m, &text, 3, true), n + 3);
+        assert_eq!(f.vertical(&mut m, &text, n + 3, false), 3);
+        assert_eq!(f.vertical(&mut m, &text, 3, false), 0);
+        assert_eq!(f.vertical(&mut m, &text, text.len(), true), text.len());
+    }
+
+    #[test]
+    fn pending_text_is_underlined() {
+        let mut m = fixed();
+        let chat = Chat::default();
+        let s = build(&mut m, &View { pending: (2, 5), focused: true, ..view(&chat, "Hello") });
+        let u = s.items.iter().find_map(|i| match i.shape {
+            Shape::Bar(r, Colour::Ink) if r.h == 1.0 => Some(r),
+            _ => None,
+        });
+        let u = u.expect("the line under it");
+        assert_eq!((u.x - s.field.x, u.w), (16.0, 24.0));
     }
 
     #[test]

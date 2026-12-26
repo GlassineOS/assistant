@@ -426,3 +426,48 @@ fn a_refusal_of_speech_is_a_failure_with_its_code() {
     cmd.send(Cmd::Speak("Hello.".into())).unwrap();
     assert_eq!(collect(&rx, true), ["connected", "failed Some(\"unsupported\") None"]);
 }
+
+#[test]
+fn a_kept_conversation_goes_on_with_what_was_said() {
+    let dir = std::sync::Arc::new(Mutex::new(Vec::new()));
+    let guard = ENV.lock().unwrap_or_else(|e| e.into_inner());
+    let run = std::env::temp_dir().join(format!("gaa-{}-kept", std::process::id()));
+    let _ = std::fs::remove_dir_all(&run);
+    std::fs::create_dir_all(run.join("glassine-assistant")).unwrap();
+    std::env::set_var("XDG_RUNTIME_DIR", &run);
+    let l = UnixListener::bind(run.join("glassine-assistant/service")).unwrap();
+    let seen = dir.clone();
+    std::thread::spawn(move || {
+        let (mut s, _) = l.accept().unwrap();
+        for line in BufReader::new(s.try_clone().unwrap()).lines().map_while(Result::ok) {
+            let r: Value = serde_json::from_str(&line).unwrap();
+            let m = r["method"].as_str().unwrap().to_string();
+            let result = match m.as_str() {
+                "conversation.open" => json!({"conversation": "c1"}),
+                "conversation.turn" => json!({"request": "r1"}),
+                _ => json!({}),
+            };
+            seen.lock().unwrap().push((m.clone(), r["params"].clone()));
+            say(&mut s, json!({"id": r["id"], "result": result}));
+            if m == "conversation.turn" {
+                say(&mut s, json!({"event": "end", "request": "r1", "reason": "finished", "compute_ms": 3}));
+            }
+        }
+    });
+    let (tx, rx) = channel();
+    let cmd = spawn(move |m| {
+        let _ = tx.send(m);
+    });
+    cmd.send(Cmd::Ask(Question::text("before"))).unwrap();
+    collect(&rx, true);
+    cmd.send(Cmd::Open(vec![("Who are you?".into(), "An assistant.".into())])).unwrap();
+    cmd.send(Cmd::Ask(Question::text("And now?"))).unwrap();
+    collect(&rx, true);
+    let seen = dir.lock().unwrap();
+    let m: Vec<&str> = seen.iter().map(|(m, _)| m.as_str()).collect();
+    let (o, t) = ("conversation.open", "conversation.turn");
+    assert_eq!(m, [o, t, "conversation.close", o, t], "the other conversation is closed first");
+    let said = seen[3].1["instruction"].as_str().unwrap();
+    assert!(said.contains("Person: Who are you?\nAssistant: An assistant.") && !said.contains("before"), "{said}");
+    drop(guard);
+}

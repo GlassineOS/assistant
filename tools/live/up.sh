@@ -8,5 +8,5 @@ name=${1:-glassine-assistant-live-run}
 docker rm -f "$name" >/dev/null 2>&1 || true
 docker run -d --name "$name" --cap-add SYS_NICE --user "$(id -u):$(id -g)" -v /etc/passwd:/etc/passwd:ro \
   -v "$PWD:/w" -w /w -e HOME=/tmp -e CARGO_HOME=/w/.cargo-home -e CARGO_TARGET_DIR=/w/target/live \
-  ${LIVE_OUT:+-v "$LIVE_OUT:/out"} glassine-assistant-live sleep infinity
+  ${LIVE_OUT:+-v "$LIVE_OUT:/out"} ${WVKBD:+-v "$WVKBD:/wvkbd:ro"} glassine-assistant-live sleep infinity >/dev/null
 echo "$name"

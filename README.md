@@ -49,13 +49,18 @@ the system's screenshot dialog, both through xdg-desktop-portal; the app never r
 the screen itself). Answers grow by whole words with only the changed lines redrawn; each answer
 has "Read aloud" (and "Aloud: on|off" in the bar reads every answer aloud, off by default); Stop silences at once and cancels at the service. Every refusal and device error is
 plain words. Sound goes through PipeWire (libpipewire, "Microphone" source, "Speaker" sink; the
-defaults of the session). Not there yet: kept conversations, copy and share (FR-007, FR-011). It
+defaults of the session). Conversations are kept on the device (`$XDG_DATA_HOME/glassine/assistant/conversations`, one file each, readable
+by the person only) unless the person turns that off: the button at the left of the bar opens a side
+panel to switch, rename and delete them, one or all; it stands beside the conversation where there
+is room (from 750 units), else over it. Not there yet: private conversations (a toggle per
+conversation, FR-007), copy and share (FR-011). It
 needs `libglassine-ui`, cairo, pango, wayland, libxkbcommon and libpipewire at run time, and
 xdg-desktop-portal on the session bus for images. `make docker-check` builds the library into the
 image; the PNGs of the states are written to `target/tmp/png` by `cargo test -p
 glassine-assistant-app` (`GLASSINE_ASSISTANT_PNG_DIR` chooses the folder). `tools/live/` runs the
 real app on a headless sway against a fake service, a mock portal and a real PipeWire (null
-sink) and takes screenshots; `crates/app/tests/pipewire.rs` (ignored by default) tests the sound
+sink) and takes screenshots, and with `WVKBD=checkout tools/live/run.sh input` types on GlassineOS's
+on-screen keyboard and goes through the side panel; `crates/app/tests/pipewire.rs` (ignored by default) tests the sound
 paths the same way.
 
 - `docs/service.md`: the interface for app developers (permissions, methods, events, errors,
