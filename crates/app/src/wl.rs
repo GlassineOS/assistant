@@ -6,9 +6,11 @@
 
 use crate::audio::{self, AudioError, Player, Recorder};
 use crate::chat::{plain_for, Ask, Chat, Phase};
+use crate::edit::Edit;
 use crate::media::Picked;
 use crate::model::{self, Do, ModelState};
 use crate::paint::{paint, voice_name, UiMeasure};
+use crate::panel::{self, Mode, PanelView, Row};
 use crate::pen::proto::{
     glassine_handwriting_manager_v1::{self as hw_manager, GlassineHandwritingManagerV1},
     glassine_handwriting_v1::{self as hw_pen, GlassineHandwritingV1},
@@ -18,9 +20,14 @@ use crate::portal::{self, Pick, Source};
 use crate::scene::{build_follow, build_setup, damage, max_scroll, Action, Compose, PenView, Rect, Scene, View};
 use crate::service::{Cmd, Msg, Question, Voiced, HEARD_NOTHING};
 use crate::settings::Settings;
+use crate::store::{self, Head, Store};
 use glassine_assistant_client::{Canceller, Request};
 use glassine_ui::{voice, Voice};
-use smithay_client_toolkit::reexports::calloop::{channel, EventLoop, LoopHandle};
+use smithay_client_toolkit::reexports::calloop::{
+    channel,
+    timer::{TimeoutAction, Timer},
+    EventLoop, LoopHandle,
+};
 use smithay_client_toolkit::reexports::calloop_wayland_source::WaylandSource;
 use smithay_client_toolkit::{
     compositor::{CompositorHandler, CompositorState, Region},
@@ -48,6 +55,7 @@ use smithay_client_toolkit::{
     },
 };
 use std::sync::mpsc::Sender;
+use std::time::Duration;
 use wayland_client::{
     delegate_noop,
     globals::{registry_queue_init, GlobalList},
@@ -69,6 +77,31 @@ use wayland_protocols::wp::{
 /// How far a finger moves before a touch is a drag and no tap (window units).
 const SLOP: f64 = 10.0;
 const DEFAULT_SIZE: (u32, u32) = (600, 800);
+/// Between leaving the text field and coming back to it, to have the system show its keyboard
+/// again: hiding and showing are separate programs, which must not overtake each other.
+const KEYBOARD_AGAIN: Duration = Duration::from_millis(250);
+
+/// The text field the person writes in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Field {
+    Question,
+    /// the new title of a conversation, in the side panel
+    Title,
+}
+
+/// What happens once the answer that is being stopped is over.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Next {
+    New,
+    /// a kept conversation
+    Open(String),
+}
+
+/// The system's on-screen keyboard is up (GlassineOS's keyboard helper leaves this mark). On
+/// another system there is no mark, and asking for the keyboard again does no harm.
+fn keyboard_shown() -> bool {
+    std::env::var_os("XDG_RUNTIME_DIR").is_some_and(|d| std::path::Path::new(&d).join("glassine-osk.shown").exists())
+}
 
 #[derive(Clone, Copy, Default)]
 struct IRect {
@@ -105,6 +138,8 @@ struct Gesture {
     dragging: bool,
     /// the touch went down on the microphone button: it is held, not tapped
     mic: bool,
+    /// it went down on the side panel, whose list was at this row
+    list: Option<usize>,
 }
 
 /// What the service thread is working on, for the words of a failure and for what the
@@ -146,7 +181,8 @@ pub struct App {
     ti_in: bool,
     ti_on: bool,
     ti_commit: Option<String>,
-    ti_delete: u32,
+    ti_delete: (u32, u32),
+    ti_pending: Option<String>,
 
     voice: Voice,
     measure: UiMeasure,
@@ -158,8 +194,8 @@ pub struct App {
     frame_pending: bool,
 
     chat: Chat,
-    input: String,
-    focused: bool,
+    input: Edit,
+    focus: Option<Field>,
     scroll: f64,
     follow: bool,
     gesture: Gesture,
@@ -169,7 +205,23 @@ pub struct App {
     canceller: Option<Canceller>,
     request: Option<Request>,
     stop_pending: bool,
-    new_after_stop: bool,
+    next: Option<Next>,
+
+    // the kept conversations
+    store: Option<Store>,
+    /// the kept ones, the latest first
+    rows: Vec<Head>,
+    /// the open conversation, once it is kept
+    head: Option<Head>,
+    /// it was deleted
+    dropped: bool,
+    panel_open: bool,
+    panel_first: usize,
+    /// how many rows show
+    panel_fit: usize,
+    /// what the row of the conversation with this id offers
+    panel_row: Option<(String, Mode)>,
+    panel_confirm_all: bool,
 
     // the other ways to ask
     settings: Settings,
@@ -244,8 +296,8 @@ impl App {
             hw.set_context(
                 hw_pen::Purpose::Normal,
                 0,
-                self.input.chars().rev().take(1000).collect::<Vec<_>>().into_iter().rev().collect(),
-                String::new(),
+                self.input.before().chars().rev().take(1000).collect::<Vec<_>>().into_iter().rev().collect(),
+                self.input.after().chars().take(1000).collect(),
                 String::new(),
             );
         }
@@ -280,17 +332,14 @@ impl App {
             return;
         }
         self.pen_report(r, text);
-        if !self.input.is_empty() && !self.input.ends_with(char::is_whitespace) {
-            self.input.push(' ');
-        }
-        self.input.push_str(text);
+        self.input.insert_words(text);
         self.pen.clear();
         if let Some(hw) = &self.hw {
             hw.clear();
         }
         self.pen_context();
-        self.focused = true;
-        self.ti_sync();
+        self.focus = Some(Field::Question);
+        self.ti_sync(ChangeCause::Other);
         self.redraw();
     }
 
@@ -335,7 +384,7 @@ impl App {
         if self.pen_open && self.pen.has_text() {
             self.pen_use();
         }
-        let text = self.input.trim().to_string();
+        let text = self.input.text().trim().to_string();
         if self.chat.busy() || (text.is_empty() && self.images.is_empty()) {
             return;
         }
@@ -357,7 +406,7 @@ impl App {
         self.stop_pending = false;
         self.request = None;
         self.drop_audio = false;
-        self.ti_sync();
+        self.ti_sync(ChangeCause::Other);
         self.pen_context();
         self.redraw();
     }
@@ -398,7 +447,7 @@ impl App {
                 if self.pen_open && self.pen.has_text() {
                     self.pen_use();
                 }
-                let prefix = self.input.trim().to_string();
+                let prefix = self.input.text().trim().to_string();
                 let images = std::mem::take(&mut self.images);
                 self.chat.ask_spoken(&prefix, images.iter().map(|p| p.thumb.clone()).collect());
                 self.last_images = images.clone();
@@ -415,7 +464,7 @@ impl App {
                 self.stop_pending = false;
                 self.request = None;
                 self.drop_audio = false;
-                self.ti_sync();
+                self.ti_sync(ChangeCause::Other);
             }
         }
         self.redraw();
@@ -506,45 +555,257 @@ impl App {
         self.redraw();
     }
 
-    fn new_conversation(&mut self) {
+    // ---- conversations ----
+
+    /// Leaves the open conversation; an answer that is running is stopped first.
+    fn go(&mut self, n: Next) {
+        self.notice = None;
         if self.chat.busy() || self.job != Job::Idle {
+            self.next = Some(n);
             self.stop();
-            self.new_after_stop = true;
             return;
         }
+        self.arrive(n);
+        self.redraw();
+    }
+
+    fn arrive(&mut self, n: Next) {
         self.silence();
-        self.chat.clear();
-        let _ = self.cmd.send(Cmd::New);
+        self.head = None;
+        let deleted = std::mem::take(&mut self.dropped);
         self.scroll = 0.0;
         self.follow = true;
-        self.redraw();
-    }
-
-    fn type_text(&mut self, s: &str) {
-        for part in s.split_inclusive(['\n', '\r']) {
-            let end = part.ends_with(['\n', '\r']);
-            self.input.push_str(part.trim_end_matches(['\n', '\r']));
-            if end {
-                self.send();
+        self.last_images.clear();
+        let opened = match n {
+            Next::Open(id) => {
+                let o = self.store.as_ref().and_then(|s| s.load(&id));
+                if o.is_none() {
+                    self.notice = Some("That conversation could not be opened.".into());
+                    self.list();
+                }
+                o
+            }
+            _ => None,
+        };
+        match opened {
+            Some((head, chat)) => {
+                let _ = self.cmd.send(Cmd::Open(store::history(&chat)));
+                self.chat = chat;
+                self.head = Some(head);
+            }
+            None => {
+                let _ = self.cmd.send(Cmd::New);
+                self.chat.clear();
             }
         }
-        self.focused = true;
-        self.pen_context();
-        self.ti_sync();
+        // a panel that covers the conversation makes way for it, but not for one that is only new
+        // because the person deletes in the panel
+        if !deleted && !panel::place(self.size.0).1 {
+            self.panel_show(false);
+        }
+    }
+
+    fn list(&mut self) {
+        self.rows = self.store.as_ref().map(Store::list).unwrap_or_default();
+    }
+
+    /// The open conversation was deleted: nothing of it is written again, also not when an
+    /// answer that is running ends.
+    fn forget(&mut self) {
+        self.dropped = true;
+        self.go(Next::New);
+    }
+
+    /// Writes the open conversation down, if the person keeps them.
+    fn keep(&mut self) {
+        let Some(st) = self.store.clone().filter(|_| self.settings.keep && !self.dropped) else { return };
+        if store::kept(&self.chat).next().is_none() {
+            return;
+        }
+        let mut head = self.head.clone().unwrap_or_else(|| Head {
+            id: st.new_id(),
+            title: store::title_of(&self.chat),
+            updated: 0,
+        });
+        head.updated = store::now();
+        match st.save(&head, &self.chat) {
+            Ok(()) => {
+                self.rows.retain(|r| r.id != head.id);
+                self.rows.insert(0, head.clone());
+                self.head = Some(head);
+            }
+            Err(_) => self.notice = Some("This conversation could not be saved on the device.".into()),
+        }
+    }
+
+    fn panel_show(&mut self, on: bool) {
+        self.panel_open = on;
+        self.panel_row = None;
+        self.panel_confirm_all = false;
+        self.panel_first = 0;
+        if self.focus == Some(Field::Title) {
+            self.focus = None;
+            self.ti_sync(ChangeCause::Other);
+        }
+        if on {
+            self.list();
+        }
+    }
+
+    /// The person's tap on the button of the panel.
+    fn panel_toggle(&mut self) {
+        self.panel_show(!self.panel_open);
+        if panel::place(self.size.0).1 {
+            self.settings.panel = self.panel_open;
+            self.settings.save();
+        }
         self.redraw();
     }
 
-    fn backspace(&mut self) {
-        self.input.pop();
-        self.pen_context();
-        self.ti_sync();
+    /// The row with a question open goes back to its title.
+    fn panel_close_row(&mut self) {
+        self.panel_row = None;
+        self.panel_confirm_all = false;
+        if self.focus == Some(Field::Title) {
+            self.focus = None;
+            self.ti_sync(ChangeCause::Other);
+        }
         self.redraw();
     }
 
-    fn focus(&mut self, on: bool) {
-        if self.focused != on {
-            self.focused = on;
-            self.ti_sync();
+    fn row_more(&mut self, i: usize) {
+        let was = self.panel_row.take().map(|(id, _)| id);
+        self.panel_close_row();
+        if let Some(h) = self.rows.get(i).filter(|h| Some(&h.id) != was.as_ref()) {
+            self.panel_row = Some((h.id.clone(), Mode::Menu));
+        }
+        self.redraw();
+    }
+
+    fn rename(&mut self) {
+        let Some((id, mode)) = &mut self.panel_row else { return };
+        let Some(h) = self.rows.iter().find(|h| h.id == *id) else { return };
+        *mode = Mode::Rename(Edit::new(&h.title));
+        self.focus_on(Field::Title);
+    }
+
+    fn rename_done(&mut self) {
+        if let (Some((id, Mode::Rename(e))), Some(st)) = (&self.panel_row, &self.store) {
+            let title = store::short(e.text());
+            if let Some((mut h, chat)) = st.load(id).filter(|_| !title.is_empty()) {
+                h.title = title;
+                if st.save(&h, &chat).is_err() {
+                    self.notice = Some("The new title could not be saved.".into());
+                } else {
+                    if let Some(open) = self.head.as_mut().filter(|o| o.id == h.id) {
+                        open.title = h.title.clone();
+                    }
+                    if let Some(r) = self.rows.iter_mut().find(|r| r.id == h.id) {
+                        *r = h;
+                    }
+                }
+            }
+        }
+        self.panel_close_row();
+    }
+
+    /// Deletes the conversation whose row asked, never one that moved to its place.
+    fn delete_row(&mut self) {
+        let Some((id, Mode::Delete)) = self.panel_row.take() else { return };
+        if self.store.as_ref().is_some_and(|s| s.delete(&id).is_err()) {
+            self.notice = Some("The conversation could not be deleted.".into());
+        } else if self.head.as_ref().is_some_and(|h| h.id == id) {
+            self.forget();
+        }
+        self.list();
+        self.redraw();
+    }
+
+    fn delete_all(&mut self) {
+        self.panel_confirm_all = false;
+        self.panel_row = None;
+        if self.store.as_ref().is_some_and(|s| s.delete_all().is_err()) {
+            self.notice = Some("Not every conversation could be deleted.".into());
+        } else if self.head.is_some() {
+            self.forget();
+        }
+        self.list();
+        self.redraw();
+    }
+
+    fn page(&mut self, rows: isize) {
+        let last = panel::last_first(self.rows.len(), self.panel_fit);
+        self.panel_first = self.panel_first.saturating_add_signed(rows).min(last);
+        self.redraw();
+    }
+
+    // ---- writing ----
+
+    fn edit(&mut self) -> &mut Edit {
+        match (self.focus, &mut self.panel_row) {
+            (Some(Field::Title), Some((_, Mode::Rename(e)))) => e,
+            _ => &mut self.input,
+        }
+    }
+
+    /// The text or its cursor changed: the pen, the keyboard and the window are told.
+    fn edited(&mut self, cause: ChangeCause) {
+        if self.focus != Some(Field::Title) {
+            self.pen_context();
+        }
+        self.ti_sync(cause);
+        self.redraw();
+    }
+
+    fn type_text(&mut self, s: &str, cause: ChangeCause) {
+        if self.focus.is_none() {
+            self.focus = Some(Field::Question);
+        }
+        for part in s.split_inclusive(['\n', '\r']) {
+            let end = part.ends_with(['\n', '\r']);
+            self.edit().insert(part.trim_end_matches(['\n', '\r']));
+            if end {
+                self.enter();
+            }
+        }
+        self.edited(cause);
+    }
+
+    fn enter(&mut self) {
+        match self.focus {
+            Some(Field::Title) => self.rename_done(),
+            _ => self.send(),
+        }
+    }
+
+    /// The person goes to a text field, or taps it again: then the keyboard they put away comes
+    /// back.
+    fn focus_on(&mut self, f: Field) {
+        let same = self.focus == Some(f);
+        if same && self.ti_on && !keyboard_shown() {
+            if let Some(ti) = &self.ti {
+                ti.disable();
+                ti.commit();
+            }
+            self.ti_on = false;
+            let again = self.loop_handle.insert_source(Timer::from_duration(KEYBOARD_AGAIN), |_, _, app: &mut App| {
+                app.ti_sync(ChangeCause::Other);
+                TimeoutAction::Drop
+            });
+            if again.is_ok() {
+                self.redraw();
+                return;
+            }
+        }
+        self.focus = Some(f);
+        self.ti_sync(ChangeCause::Other);
+        self.redraw();
+    }
+
+    fn unfocus(&mut self) {
+        if self.focus.take().is_some() {
+            self.edit().set_pending("");
+            self.ti_sync(ChangeCause::Other);
             self.redraw();
         }
     }
@@ -569,7 +830,7 @@ impl App {
             self.notice = None;
         }
         match hit {
-            Some(Action::New) => self.new_conversation(),
+            Some(Action::New) => self.go(Next::New),
             Some(Action::SendStop) => {
                 if self.chat.busy() || self.chat.speaking.is_some() || self.job != Job::Idle {
                     self.stop()
@@ -577,7 +838,54 @@ impl App {
                     self.send()
                 }
             }
-            Some(Action::Field) => self.focus(true),
+            Some(Action::Field) => {
+                // (while pending text shows, the lines are not the text's own)
+                if !self.input.has_pending() {
+                    let at = self.scene.field.at(&mut self.measure, self.input.text(), x, y);
+                    self.input.move_to(at);
+                    self.pen_context();
+                }
+                self.focus_on(Field::Question);
+            }
+            Some(Action::Panel) => self.panel_toggle(),
+            Some(Action::PanelBlank) => {}
+            Some(Action::Open(i)) => {
+                let Some(id) = self.rows.get(i).map(|h| h.id.clone()) else { return };
+                self.panel_close_row();
+                if self.head.as_ref().is_some_and(|h| h.id == id) {
+                    if !panel::place(self.size.0).1 {
+                        self.panel_show(false);
+                    }
+                    self.redraw();
+                } else {
+                    self.go(Next::Open(id));
+                }
+            }
+            Some(Action::RowMore(i)) => self.row_more(i),
+            Some(Action::Rename) => self.rename(),
+            Some(Action::Delete) => {
+                if let Some((_, m)) = &mut self.panel_row {
+                    *m = Mode::Delete;
+                }
+                self.redraw();
+            }
+            Some(Action::TitleField) => self.focus_on(Field::Title),
+            Some(Action::RenameYes) => self.rename_done(),
+            Some(Action::DeleteYes) => self.delete_row(),
+            Some(Action::PanelNo) => self.panel_close_row(),
+            Some(Action::KeepHistory) => {
+                self.settings.keep = !self.settings.keep;
+                self.settings.save();
+                self.redraw();
+            }
+            Some(Action::DeleteAll) => {
+                self.panel_close_row();
+                self.panel_confirm_all = true;
+                self.redraw();
+            }
+            Some(Action::DeleteAllYes) => self.delete_all(),
+            Some(Action::Newer) => self.page(-(self.panel_fit as isize)),
+            Some(Action::Older) => self.page(self.panel_fit as isize),
             Some(Action::Pen) => self.pen_toggle(),
             Some(Action::Mic) => {} // acts on the touch going down
             Some(Action::Image) => self.pick_image(Source::File),
@@ -621,7 +929,7 @@ impl App {
                 }
                 self.redraw();
             }
-            None => self.focus(false),
+            None => self.unfocus(),
         }
     }
 
@@ -700,9 +1008,9 @@ impl App {
                             self.notice = Some(words.to_string());
                         }
                         // the question stays: one tap on Send asks again
-                        if self.input.trim().is_empty() {
+                        if self.input.is_blank() && self.next.is_none() {
                             if let Some(q) = self.chat.failed_question() {
-                                self.input = q.to_string();
+                                self.input.set(q);
                                 self.images = self.last_images.clone();
                             }
                         }
@@ -753,40 +1061,39 @@ impl App {
     fn over(&mut self) {
         self.request = None;
         self.stop_pending = false;
-        self.job = Job::Idle;
-        if std::mem::take(&mut self.new_after_stop) {
-            self.silence();
-            self.chat.clear();
-            let _ = self.cmd.send(Cmd::New);
-            self.scroll = 0.0;
+        if !matches!(self.job, Job::Speak(_)) {
+            self.keep();
         }
-        self.ti_sync();
+        self.job = Job::Idle;
+        if let Some(n) = self.next.take() {
+            self.arrive(n);
+        }
     }
 
     // ---- the on-screen keyboard ----
 
-    fn ti_sync(&mut self) {
-        let Some(ti) = &self.ti else { return };
-        if !self.ti_in {
-            return;
-        }
-        if !self.focused {
+    /// Tells the input method (the on-screen keyboard) about the field the person writes in, or
+    /// that there is none. `cause` says who changed the text.
+    fn ti_sync(&mut self, cause: ChangeCause) {
+        let Some(ti) = self.ti.clone().filter(|_| self.ti_in) else { return };
+        let Some(field) = self.focus else {
             if self.ti_on {
                 ti.disable();
                 ti.commit();
                 self.ti_on = false;
             }
             return;
-        }
+        };
         if !self.ti_on {
             ti.enable();
             self.ti_on = true;
         }
-        let n = self.input.len() as i32;
-        ti.set_surrounding_text(self.input.clone(), n, n);
-        ti.set_text_change_cause(ChangeCause::Other);
+        let (text, at) = self.edit().surrounding();
+        ti.set_surrounding_text(text, at, at);
+        ti.set_text_change_cause(cause);
         ti.set_content_type(ContentHint::None, ContentPurpose::Normal);
-        if let Some((r, _)) = self.scene.hits.iter().find(|(_, a)| *a == Action::Field) {
+        let action = if field == Field::Title { Action::TitleField } else { Action::Field };
+        if let Some((r, _)) = self.scene.hits.iter().find(|(_, a)| *a == action) {
             ti.set_cursor_rectangle(r.x as i32, r.y as i32, r.w as i32, r.h as i32);
         }
         ti.commit();
@@ -803,19 +1110,34 @@ impl App {
         let (w, h) = self.size;
         let (bw, bh) = ((w * s).round() as i32, (h * s).round() as i32);
         let compose = self.compose();
+        let side = self.panel_open.then(|| self.panel_view());
+        let (pw, docked) = panel::place(w);
+        let (input, caret, pending) = self.input.shown();
         let view = View {
             chat: &self.chat,
-            input: &self.input,
-            focused: self.focused,
+            input: &input,
+            caret,
+            pending,
+            focused: self.focus == Some(Field::Question),
+            menu: !(self.panel_open && docked),
             scroll: self.scroll,
-            w,
+            w: if self.panel_open && docked { w - pw } else { w },
             h,
             compose: &compose,
         };
         let setup = self.model.clone().filter(|m| m.needs_offer());
         let (scene, scroll) = match &setup {
             Some(st) => (build_setup(&mut self.measure, st, self.notice.as_deref(), w, h), 0.0),
-            None => build_follow(&mut self.measure, &view, self.follow),
+            None => {
+                let (main, scroll) = build_follow(&mut self.measure, &view, self.follow);
+                if let Some(side) = &side {
+                    let (scene, fit) = panel::add(&mut self.measure, main, side, w, h);
+                    self.panel_fit = fit;
+                    (scene, scroll)
+                } else {
+                    (main, scroll)
+                }
+            }
         };
         self.scroll = scroll;
         self.pen_area(scene.pad);
@@ -892,6 +1214,19 @@ impl App {
         self.frame_pending = true;
         self.window.commit();
         self.scene = scene;
+    }
+
+    fn panel_view(&self) -> PanelView {
+        let now = store::now();
+        let index = |id: &str| self.rows.iter().position(|h| h.id == id);
+        PanelView {
+            rows: self.rows.iter().map(|h| Row { title: h.title.clone(), when: store::when(h.updated, now) }).collect(),
+            current: self.head.as_ref().and_then(|h| index(&h.id)),
+            first: self.panel_first,
+            open: self.panel_row.as_ref().and_then(|(id, m)| Some((index(id)?, m.clone()))),
+            keep: self.settings.keep,
+            confirm_all: self.panel_confirm_all,
+        }
     }
 
     /// What goes into the next question besides its words, and the state of its controls.
@@ -985,7 +1320,9 @@ impl WindowHandler for App {
         let w = c.new_size.0.map(|v| v.get()).unwrap_or(DEFAULT_SIZE.0);
         let h = c.new_size.1.map(|v| v.get()).unwrap_or(DEFAULT_SIZE.1);
         self.size = (w as f64, h as f64);
-        self.configured = true;
+        if !std::mem::replace(&mut self.configured, true) && self.settings.panel && panel::place(self.size.0).1 {
+            self.panel_show(true);
+        }
         self.redraw();
     }
 }
@@ -994,12 +1331,9 @@ impl SeatHandler for App {
     fn seat_state(&mut self) -> &mut SeatState {
         &mut self.seat_state
     }
-    fn new_seat(&mut self, _: &Connection, qh: &QueueHandle<Self>, seat: wl_seat::WlSeat) {
-        if self.ti.is_none() {
-            if let Some(m) = &self.ti_manager {
-                self.ti = Some(m.get_text_input(&seat, qh, ()));
-            }
-        }
+    /// Only for a seat that appears later: `run` takes the one that is there at the start.
+    fn new_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, seat: wl_seat::WlSeat) {
+        self.text_input(&seat);
     }
     fn new_capability(&mut self, _: &Connection, qh: &QueueHandle<Self>, seat: wl_seat::WlSeat, cap: Capability) {
         match cap {
@@ -1032,17 +1366,60 @@ impl SeatHandler for App {
 }
 
 impl App {
+    fn text_input(&mut self, seat: &wl_seat::WlSeat) {
+        if let (None, Some(m)) = (&self.ti, &self.ti_manager) {
+            self.ti = Some(m.get_text_input(seat, &self.qh, ()));
+        }
+    }
+
+    /// A key that moves the cursor or deletes.
+    fn edit_key(&mut self, k: Keysym) {
+        let title = self.focus == Some(Field::Title);
+        let end = self.edit().text().len();
+        match k {
+            Keysym::BackSpace => self.edit().backspace(),
+            Keysym::Delete | Keysym::KP_Delete => self.edit().delete(),
+            Keysym::Left | Keysym::KP_Left => self.edit().left(),
+            Keysym::Right | Keysym::KP_Right => self.edit().right(),
+            Keysym::Home | Keysym::KP_Home => self.edit().move_to(0),
+            Keysym::End | Keysym::KP_End => self.edit().move_to(end),
+            _ if title => return,
+            _ => {
+                let down = matches!(k, Keysym::Down | Keysym::KP_Down);
+                let (f, m) = (&self.scene.field, &mut self.measure);
+                let at = f.vertical(m, self.input.text(), self.input.cursor(), down);
+                self.input.move_to(at);
+            }
+        }
+        self.edited(ChangeCause::Other);
+    }
+
     fn key(&mut self, e: KeyEvent) {
         match e.keysym {
-            Keysym::Return | Keysym::KP_Enter => self.send(),
-            Keysym::BackSpace => self.backspace(),
-            Keysym::Escape => self.focus(false),
+            Keysym::Return | Keysym::KP_Enter => self.enter(),
+            k @ (Keysym::BackSpace
+            | Keysym::Delete
+            | Keysym::KP_Delete
+            | Keysym::Left
+            | Keysym::KP_Left
+            | Keysym::Right
+            | Keysym::KP_Right
+            | Keysym::Home
+            | Keysym::KP_Home
+            | Keysym::End
+            | Keysym::KP_End
+            | Keysym::Up
+            | Keysym::KP_Up
+            | Keysym::Down
+            | Keysym::KP_Down) => self.edit_key(k),
+            Keysym::Escape if self.focus == Some(Field::Title) => self.panel_close_row(),
+            Keysym::Escape => self.unfocus(),
             _ => {
                 if self.ctrl {
                     return;
                 }
                 if let Some(s) = e.utf8.filter(|s| !s.chars().any(char::is_control)) {
-                    self.type_text(&s);
+                    self.type_text(&s, ChangeCause::Other);
                 }
             }
         }
@@ -1095,14 +1472,17 @@ impl KeyboardHandler for App {
 impl App {
     fn down(&mut self, id: i32, x: f64, y: f64) {
         let mic = self.scene.hits.iter().find(|(r, _)| r.contains(x, y)).map(|(_, a)| *a) == Some(Action::Mic);
+        let (pw, docked) = panel::place(self.size.0);
+        let list = (self.panel_open && !self.setup_active() && x < pw).then_some(self.panel_first);
         self.gesture = Gesture {
             active: true,
             id,
             start: (x, y),
             last_y: y,
-            in_view: self.scene.viewport.contains(x, y),
+            in_view: self.scene.viewport.contains(x, y) && (docked || !self.panel_open),
             dragging: false,
             mic,
+            list,
         };
         if mic {
             self.start_recording();
@@ -1110,13 +1490,19 @@ impl App {
     }
     fn moved(&mut self, id: i32, y: f64) {
         let g = &mut self.gesture;
-        if !g.active || g.id != id || !g.in_view {
+        if !g.active || g.id != id || !(g.in_view || g.list.is_some()) {
             return;
         }
         if !g.dragging && (y - g.start.1).abs() > SLOP {
             g.dragging = true;
         }
-        if g.dragging {
+        if let (true, Some(from)) = (g.dragging, g.list) {
+            let to = from as isize + ((g.start.1 - y) / panel::ROW_H).round() as isize;
+            let by = to - self.panel_first as isize;
+            if by != 0 {
+                self.page(by);
+            }
+        } else if g.dragging {
             let dy = g.last_y - y;
             g.last_y = y;
             self.scroll_by(dy);
@@ -1241,28 +1627,35 @@ impl Dispatch<ZwpTextInputV3, ()> for App {
             Enter { .. } => {
                 app.ti_in = true;
                 app.ti_on = false;
-                app.ti_sync();
+                app.ti_sync(ChangeCause::Other);
             }
             Leave { .. } => {
                 app.ti_in = false;
                 app.ti_on = false;
             }
             CommitString { text } => app.ti_commit = text,
-            DeleteSurroundingText { before_length, .. } => app.ti_delete = before_length,
+            PreeditString { text, .. } => app.ti_pending = text,
+            DeleteSurroundingText { before_length, after_length } => app.ti_delete = (before_length, after_length),
             Done { .. } => {
-                let del = std::mem::take(&mut app.ti_delete) as usize;
-                if del > 0 {
-                    let keep = app.input.len().saturating_sub(del);
-                    let keep = (0..=keep).rev().find(|i| app.input.is_char_boundary(*i)).unwrap_or(0);
-                    app.input.truncate(keep);
+                // the protocol's order: the pending text goes, then delete, insert, pending text
+                let (before, after) = std::mem::take(&mut app.ti_delete);
+                let (commit, pending) = (app.ti_commit.take(), app.ti_pending.take().unwrap_or_default());
+                let had = app.edit().has_pending();
+                app.edit().set_pending("");
+                if app.focus.is_none() {
+                    return; // on its way when the person left the field
                 }
-                match app.ti_commit.take() {
-                    Some(t) => app.type_text(&t),
-                    None if del > 0 => {
-                        app.ti_sync();
-                        app.redraw();
-                    }
-                    None => {}
+                if before > 0 || after > 0 {
+                    app.edit().delete_around(before as usize, after as usize);
+                }
+                if let Some(t) = &commit {
+                    app.type_text(t, ChangeCause::InputMethod);
+                } else if before > 0 || after > 0 {
+                    app.edited(ChangeCause::InputMethod);
+                }
+                if had || !pending.is_empty() {
+                    app.edit().set_pending(&pending);
+                    app.redraw();
                 }
             }
             _ => {}
@@ -1388,7 +1781,8 @@ pub fn run(cmd: Sender<Cmd>, rx: channel::Channel<Msg>, msg_tx: channel::Sender<
         ti_in: false,
         ti_on: false,
         ti_commit: None,
-        ti_delete: 0,
+        ti_delete: (0, 0),
+        ti_pending: None,
         voice: v,
         measure: UiMeasure::new(mcr, v),
         canvas: None,
@@ -1398,8 +1792,8 @@ pub fn run(cmd: Sender<Cmd>, rx: channel::Channel<Msg>, msg_tx: channel::Sender<
         dirty: false,
         frame_pending: false,
         chat: Chat::default(),
-        input: String::new(),
-        focused: false,
+        input: Edit::default(),
+        focus: None,
         scroll: 0.0,
         follow: true,
         gesture: Gesture::default(),
@@ -1408,7 +1802,16 @@ pub fn run(cmd: Sender<Cmd>, rx: channel::Channel<Msg>, msg_tx: channel::Sender<
         canceller: None,
         request: None,
         stop_pending: false,
-        new_after_stop: false,
+        next: None,
+        store: Store::open(),
+        rows: Vec::new(),
+        head: None,
+        dropped: false,
+        panel_open: false,
+        panel_first: 0,
+        panel_fit: 1,
+        panel_row: None,
+        panel_confirm_all: false,
         settings: Settings::load(),
         job: Job::Idle,
         images: Vec::new(),
@@ -1428,6 +1831,10 @@ pub fn run(cmd: Sender<Cmd>, rx: channel::Channel<Msg>, msg_tx: channel::Sender<
         pad_area: None,
         model: None,
     };
+    // the toolkit announces only seats that appear later, not the one that is there already
+    if let Some(seat) = app.seat_state.seats().next() {
+        app.text_input(&seat);
+    }
     // no model yet? the service says, and the window offers it (a service without installation
     // says nothing and the conversation shows as before)
     let tx = app.msg_tx.clone();
@@ -1436,6 +1843,11 @@ pub fn run(cmd: Sender<Cmd>, rx: channel::Channel<Msg>, msg_tx: channel::Sender<
     });
     while !app.exit {
         event_loop.dispatch(None, &mut app).map_err(|e| e.to_string())?;
+    }
+    // closed in the middle of an answer: what was written of it is kept
+    if app.chat.busy() && !app.chat.transcribing() {
+        app.chat.finish("stopped");
+        app.keep();
     }
     Ok(())
 }

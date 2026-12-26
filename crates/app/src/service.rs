@@ -45,6 +45,8 @@ pub enum Cmd {
     Speak(String),
     /// forget the conversation (the service's and the history kept for it)
     New,
+    /// go on with a kept conversation: what was asked and answered in it
+    Open(Vec<(String, String)>),
 }
 
 /// What the service thread tells the window.
@@ -316,6 +318,10 @@ pub fn spawn(tx: impl Fn(Msg) + Send + 'static) -> mpsc::Sender<Cmd> {
                 Cmd::Voice(v) => w.voice(v),
                 Cmd::Speak(t) => w.speak(&t),
                 Cmd::New => w.new_conversation(),
+                Cmd::Open(history) => {
+                    w.new_conversation();
+                    w.history = history;
+                }
             }
         }
     });

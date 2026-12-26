@@ -791,6 +791,7 @@ dependencies = [
  "glassine-assistant-client",
  "glassine-ui",
  "image",
+ "libc",
  "pipewire",
  "pollster",
  "serde_json",

@@ -5,9 +5,11 @@
 
 use cairo::{Context, Format, ImageSurface};
 use glassine_assistant_app::chat::{plain, Chat, Phase};
+use glassine_assistant_app::edit::Edit;
 use glassine_assistant_app::media;
 use glassine_assistant_app::paint::{paint, UiMeasure};
-use glassine_assistant_app::scene::{build_follow, damage, Compose, Ink, PenView, Scene, View};
+use glassine_assistant_app::panel::{self, Mode, PanelView, Row};
+use glassine_assistant_app::scene::{build_follow, damage, Compose, Ink, PenView, Rect, Scene, View};
 use glassine_ui::{voice_in, Voice};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -49,7 +51,8 @@ impl Rig {
     }
 
     fn scene_c(&mut self, chat: &Chat, input: &str, focused: bool, scroll: f64, h: f64, compose: &Compose) -> Scene {
-        let view = View { chat, input, focused, scroll, w: W, h, compose };
+        let view =
+            View { chat, input, caret: input.len(), pending: (0, 0), focused, menu: true, scroll, w: W, h, compose };
         build_follow(&mut self.m, &view, true).0
     }
 
@@ -413,4 +416,75 @@ fn the_model_offer_screens_and_their_incremental_progress() {
     r.draw(&inc, &b, &dmg);
     let mut full = r.render(&b);
     assert!(pixels(&mut inc) == pixels(&mut full), "the incremental picture differs from the full one");
+}
+
+/// The side panel over the conversation (narrow) and beside it (wide), in its states.
+#[test]
+fn the_side_panel_renders_and_redraws_only_what_changed() {
+    let _g = lock();
+    let row = |t: &str, w: &str| Row { title: t.into(), when: w.into() };
+    let mut rows = vec![
+        row("What is the difference between e-ink and an LCD screen?", "14:05"),
+        row("Zug nach München morgen früh", "09:12"),
+        row("Rezept für Kürbissuppe", "23 Dec"),
+    ];
+    rows.extend((0..20).map(|i| row(&format!("An older conversation {i}"), "3 Nov")));
+    let p = |open: Option<(usize, Mode)>, all: bool| PanelView {
+        rows: rows.clone(),
+        current: Some(0),
+        open,
+        keep: true,
+        confirm_all: all,
+        ..PanelView::default()
+    };
+    let states = [
+        ("list", p(None, false)),
+        ("menu", p(Some((1, Mode::Menu)), false)),
+        ("rename", p(Some((1, Mode::Rename(Edit::new("Zug nach München")))), false)),
+        ("delete", p(Some((1, Mode::Delete)), false)),
+        ("delete-all", p(None, true)),
+        ("none", PanelView { keep: false, ..PanelView::default() }),
+    ];
+    for (voice, w, h) in [("white", 600.0, 800.0), ("editorial", 936.0, 800.0)] {
+        let mut r = Rig::new(voice, "eink");
+        let (pw, docked) = panel::place(w);
+        let chat = story();
+        let mut cur = ImageSurface::create(Format::Rgb24, (w * S) as i32, (h * S) as i32).unwrap();
+        let mut old = Scene::default();
+        for (name, view) in &states {
+            let main = build_follow(
+                &mut r.m,
+                &View {
+                    chat: &chat,
+                    input: "And colour screens",
+                    caret: 3,
+                    pending: (0, 0),
+                    focused: true,
+                    menu: !docked,
+                    scroll: 0.0,
+                    w: if docked { w - pw } else { w },
+                    h,
+                    compose: &glassine_assistant_app::scene::NO_COMPOSE,
+                },
+                true,
+            )
+            .0;
+            let (new, _) = panel::add(&mut r.m, main, view, w, h);
+            let whole = |d: &Rect| {
+                let (x0, y0) = ((d.x * S).floor().max(0.0), (d.y * S).floor().max(0.0));
+                let (x1, y1) = ((d.right() * S).ceil().min(w * S), (d.bottom() * S).ceil().min(h * S));
+                Rect::new(x0 / S, y0 / S, (x1 - x0) / S, (y1 - y0) / S)
+            };
+            let d: Vec<Rect> = damage(&old, &new).iter().map(whole).collect();
+            r.draw(&cur, &new, &d);
+            let mut full = ImageSurface::create(Format::Rgb24, (w * S) as i32, (h * S) as i32).unwrap();
+            r.draw(&full, &new, &[new.window]);
+            save(&full, &format!("panel-{voice}-{name}.png"));
+            assert!(
+                pixels(&mut cur).iter().zip(&pixels(&mut full)).all(|(a, b)| a.abs_diff(*b) <= 2),
+                "{voice} {name}"
+            );
+            old = new;
+        }
+    }
 }
