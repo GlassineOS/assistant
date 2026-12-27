@@ -6,7 +6,10 @@
 //! keeps, `edit` is the text being written, `paint` draws them with the GlassineOS UI library, `service`
 //! talks to the assistant service through its client library, `pen` (the handwriting interface),
 //! `model` (the offer of the model on a first start), `audio` (PipeWire), `portal` (file chooser, screenshot) and `media` (images) are the other ways
-//! of asking and answering, and `wl` is the Wayland window.
+//! of asking and answering, `text` the words in the device's language, and `wl` is the Wayland window.
+
+#[macro_use]
+pub mod text;
 
 pub mod audio;
 pub mod chat;

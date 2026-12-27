@@ -28,9 +28,9 @@ pub enum Source {
 fn failed(e: &Error) -> Pick {
     match e {
         Error::Response(ResponseError::Cancelled) => Pick::Cancelled,
-        _ => {
-            Pick::Failed("The system's file and screenshot dialogs are not available right now. Try again in a moment.")
-        }
+        _ => Pick::Failed(tr!(
+            "The system's file and screenshot dialogs are not available right now. Try again in a moment."
+        )),
     }
 }
 
@@ -38,10 +38,10 @@ async fn ask(source: Source) -> Pick {
     let uri = match source {
         Source::File => {
             let req = SelectedFiles::open_file()
-                .title("Add an image")
+                .title(tr!("Add an image"))
                 .modal(true)
                 .multiple(false)
-                .filter(FileFilter::new("Images").mimetype("image/png").mimetype("image/jpeg"));
+                .filter(FileFilter::new(tr!("Images")).mimetype("image/png").mimetype("image/jpeg"));
             match req.send().await.and_then(|r| r.response()) {
                 Ok(f) => f.uris().first().cloned(),
                 Err(e) => return failed(&e),

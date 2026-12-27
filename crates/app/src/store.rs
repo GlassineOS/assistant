@@ -38,7 +38,7 @@ pub fn now() -> i64 {
 
 /// A title for a conversation: the start of its first question.
 pub fn title_of(chat: &Chat) -> String {
-    let q = chat.turns.iter().map(|t| t.question.trim()).find(|q| !q.is_empty()).unwrap_or("Image");
+    let q = chat.turns.iter().map(|t| t.question.trim()).find(|q| !q.is_empty()).unwrap_or(tr!("Image"));
     short(q)
 }
 
@@ -227,9 +227,22 @@ pub fn when(t: i64, now: i64) -> String {
             out
         }
     };
-    const M: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    let m = [
+        tr!("Jan"),
+        tr!("Feb"),
+        tr!("Mar"),
+        tr!("Apr"),
+        tr!("May"),
+        tr!("Jun"),
+        tr!("Jul"),
+        tr!("Aug"),
+        tr!("Sep"),
+        tr!("Oct"),
+        tr!("Nov"),
+        tr!("Dec"),
+    ];
     let (a, b) = (tm(t), tm(now));
-    let day = format!("{} {}", a.tm_mday, M[a.tm_mon.clamp(0, 11) as usize]);
+    let day = tr!("{day} {month}", day = a.tm_mday, month = m[a.tm_mon.clamp(0, 11) as usize]);
     if a.tm_year != b.tm_year {
         format!("{day} {}", 1900 + a.tm_year)
     } else if a.tm_yday != b.tm_yday {

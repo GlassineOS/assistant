@@ -66,6 +66,10 @@ sink) and takes screenshots, and with `WVKBD=checkout tools/live/run.sh input` t
 on-screen keyboard and goes through the side panel (`tools`: the switches and questions of the tools); `crates/app/tests/pipewire.rs` (ignored by default) tests the sound
 paths the same way.
 
+The app speaks the device's language where `po/` has a translation (German so far), else English.
+`tools/i18n update` brings `po/*.po` up to the source, `tools/i18n check` (part of `make check`)
+fails on a text without a translation. What the model is told stays English.
+
 - `docs/service.md`: the interface for app developers (permissions, methods, events, errors,
   the Flatpak permission, starting, memory); schema `docs/service.schema.json`, examples
   `docs/examples/`.

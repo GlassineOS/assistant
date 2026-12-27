@@ -15,7 +15,8 @@
       "license": {
         "name": "LFM Open License v1.0",
         "url": "https://huggingface.co/LiquidAI/LFM3-Omni-2B-GGUF/resolve/d508b88f08a5b4286f2d2805a6a8d69a0ff44c72/LICENSE",
-        "summary": "You may use, change and share the model for free. Commercial use is licensed only while your organisation's annual revenue is below US$ 10 million; above that you need a licence from Liquid AI. Non-profit organisations are exempt for non-commercial and research use. Read the full text before you agree."
+        "summary": "You may use, change and share the model for free. Commercial use is licensed only while your organisation's annual revenue is below US$ 10 million; above that you need a licence from Liquid AI. Non-profit organisations are exempt for non-commercial and research use. Read the full text before you agree.",
+        "summary[de]": "Du darfst das Modell kostenlos benutzen, ändern und weitergeben. Die kommerzielle Nutzung ist nur lizenziert, solange der Jahresumsatz deiner Organisation unter 10 Millionen US-Dollar liegt; darüber brauchst du eine Lizenz von Liquid AI. Gemeinnützige Organisationen sind für nichtkommerzielle Nutzung und Forschung davon ausgenommen. Lies den vollständigen Text, bevor du zustimmst."
       },
       "files": [
         {
@@ -143,7 +144,8 @@
       "license": {
         "name": "LFM Open License v1.0",
         "url": "https://huggingface.co/LiquidAI/LFM3-Omni-2B-GGUF/resolve/d508b88f08a5b4286f2d2805a6a8d69a0ff44c72/LICENSE",
-        "summary": "You may use, change and share the model for free. Commercial use is licensed only while your organisation's annual revenue is below US$ 10 million; above that you need a licence from Liquid AI. Non-profit organisations are exempt for non-commercial and research use. Read the full text before you agree."
+        "summary": "You may use, change and share the model for free. Commercial use is licensed only while your organisation's annual revenue is below US$ 10 million; above that you need a licence from Liquid AI. Non-profit organisations are exempt for non-commercial and research use. Read the full text before you agree.",
+        "summary[de]": "Du darfst das Modell kostenlos benutzen, ändern und weitergeben. Die kommerzielle Nutzung ist nur lizenziert, solange der Jahresumsatz deiner Organisation unter 10 Millionen US-Dollar liegt; darüber brauchst du eine Lizenz von Liquid AI. Gemeinnützige Organisationen sind für nichtkommerzielle Nutzung und Forschung davon ausgenommen. Lies den vollständigen Text, bevor du zustimmst."
       },
       "files": [
         {

@@ -146,13 +146,13 @@ impl Chat {
         t.finished = true;
         t.end_calls();
         t.note = match reason {
-            "stopped" => Some("Stopped.".into()),
-            "length" => Some("The answer was cut short.".into()),
-            "refused" => Some("The assistant did not answer this.".into()),
+            "stopped" => Some(tr!("Stopped.").into()),
+            "length" => Some(tr!("The answer was cut short.").into()),
+            "refused" => Some(tr!("The assistant did not answer this.").into()),
             _ => None,
         };
         if t.answer.trim().is_empty() && t.note.is_none() {
-            t.note = Some("The assistant had nothing to say.".into());
+            t.note = Some(tr!("The assistant had nothing to say.").into());
         }
         self.phase = None;
     }
@@ -208,19 +208,21 @@ pub enum Ask {
 /// which part the installed model or the service did not take.
 pub fn plain_for(ask: Ask, code: Option<&str>, permission: Option<&str>) -> &'static str {
     match (ask, code) {
-        (Ask::Image, Some("unsupported")) => "The installed model can't look at images. Ask with words only.",
+        (Ask::Image, Some("unsupported")) => tr!("The installed model can't look at images. Ask with words only."),
         (Ask::Voice, Some("unsupported")) => {
-            "The installed model can't understand speech. Type or write your question."
+            tr!("The installed model can't understand speech. Type or write your question.")
         }
-        (Ask::Speak, Some("unsupported")) => "The installed model has no voice to read aloud.",
+        (Ask::Speak, Some("unsupported")) => tr!("The installed model has no voice to read aloud."),
         (Ask::Tools, Some("unsupported")) => {
-            "The installed model can't use tools. Switch them off for this conversation."
+            tr!("The installed model can't use tools. Switch them off for this conversation.")
         }
-        (Ask::Image, Some("too-large")) => "That image is too large to send. Choose a smaller one.",
-        (Ask::Voice, Some("too-large")) => "That recording is too long. Hold the button for a shorter question.",
-        (Ask::Speak, Some("too-large")) => "That answer is too long to read aloud at once.",
-        (Ask::Voice, Some("bad-request")) => "The recording could not be understood. Hold the button and try again.",
-        (Ask::Image, Some("bad-request")) => "The image could not be read. Choose another one.",
+        (Ask::Image, Some("too-large")) => tr!("That image is too large to send. Choose a smaller one."),
+        (Ask::Voice, Some("too-large")) => tr!("That recording is too long. Hold the button for a shorter question."),
+        (Ask::Speak, Some("too-large")) => tr!("That answer is too long to read aloud at once."),
+        (Ask::Voice, Some("bad-request")) => {
+            tr!("The recording could not be understood. Hold the button and try again.")
+        }
+        (Ask::Image, Some("bad-request")) => tr!("The image could not be read. Choose another one."),
         _ => plain(code, permission),
     }
 }
@@ -230,31 +232,31 @@ pub fn plain_for(ask: Ask, code: Option<&str>, permission: Option<&str>) -> &'st
 /// names with a permission error; `None` code: the service could not be reached.
 pub fn plain(code: Option<&str>, permission: Option<&str>) -> &'static str {
     match (code, permission) {
-        (None, _) => "The assistant could not be started. Try again in a moment.",
+        (None, _) => tr!("The assistant could not be started. Try again in a moment."),
         (Some("permission-needed"), Some("background")) => {
-            "The assistant works for this app only while it is in front. Open the app and try again."
+            tr!("The assistant works for this app only while it is in front. Open the app and try again.")
         }
         (Some("permission-needed" | "not-allowed"), Some("tools")) => {
-            "This app may not use the system's tools. Switch them off for this conversation, or allow it in Settings."
+            tr!("This app may not use the system's tools. Switch them off for this conversation, or allow it in Settings.")
         }
-        (Some("permission-needed"), _) => "Allow this app to use the assistant in Settings, then try again.",
+        (Some("permission-needed"), _) => tr!("Allow this app to use the assistant in Settings, then try again."),
         (Some("not-allowed"), Some("background")) => {
-            "This app may not use the assistant while it is in the background."
+            tr!("This app may not use the assistant while it is in the background.")
         }
-        (Some("not-allowed"), _) => "This app is not allowed to use the assistant. You can allow it in Settings.",
+        (Some("not-allowed"), _) => tr!("This app is not allowed to use the assistant. You can allow it in Settings."),
         (Some("unknown-caller"), _) => {
-            "The system could not tell which app is asking. Start the app from the launcher."
+            tr!("The system could not tell which app is asking. Start the app from the launcher.")
         }
-        (Some("not-enough-memory"), _) => "Not enough free memory right now. Close an app and try again.",
-        (Some("no-model"), _) => "No assistant model is installed.",
-        (Some("unsupported"), _) => "The installed model can't do that.",
-        (Some("too-large"), _) => "That is too much to send at once. Make the question shorter.",
-        (Some("busy"), _) => "The assistant is busy with another answer. Wait a moment and try again.",
-        (Some("unavailable"), _) => "The assistant stopped working. Try again in a moment.",
+        (Some("not-enough-memory"), _) => tr!("Not enough free memory right now. Close an app and try again."),
+        (Some("no-model"), _) => tr!("No assistant model is installed."),
+        (Some("unsupported"), _) => tr!("The installed model can't do that."),
+        (Some("too-large"), _) => tr!("That is too much to send at once. Make the question shorter."),
+        (Some("busy"), _) => tr!("The assistant is busy with another answer. Wait a moment and try again."),
+        (Some("unavailable"), _) => tr!("The assistant stopped working. Try again in a moment."),
         (Some("not-yours"), _) | (Some("bad-request"), _) | (Some("unknown-method"), _) | (Some("failed"), _) => {
-            "Something went wrong with that question. Try again."
+            tr!("Something went wrong with that question. Try again.")
         }
-        (Some(_), _) => "The assistant could not answer. Try again.",
+        (Some(_), _) => tr!("The assistant could not answer. Try again."),
     }
 }
 

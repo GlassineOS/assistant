@@ -446,7 +446,7 @@ impl App {
         let r = match rec.finish() {
             Ok(r) if r.peak() < 40 => Err(AudioError::Silent),
             Ok(r) if r.samples.len() < r.rate as usize / 4 => {
-                self.notice = Some("That was too short. Hold the button while you speak.".into());
+                self.notice = Some(tr!("That was too short. Hold the button while you speak.").into());
                 self.redraw();
                 return;
             }
@@ -599,7 +599,7 @@ impl App {
         if let (Some(h), Some(st), false) = (&mut self.head, &self.store, self.dropped) {
             h.tools = self.tools_on.clone();
             if st.save(h, &self.chat).is_err() {
-                self.notice = Some("This conversation could not be saved on the device.".into());
+                self.notice = Some(tr!("This conversation could not be saved on the device.").into());
             }
         }
         self.redraw();
@@ -640,7 +640,7 @@ impl App {
             Next::Open(id) => {
                 let o = self.store.as_ref().and_then(|s| s.load(&id));
                 if o.is_none() {
-                    self.notice = Some("That conversation could not be opened.".into());
+                    self.notice = Some(tr!("That conversation could not be opened.").into());
                     self.list();
                 }
                 o
@@ -696,7 +696,7 @@ impl App {
                 self.rows.insert(0, head.clone());
                 self.head = Some(head);
             }
-            Err(_) => self.notice = Some("This conversation could not be saved on the device.".into()),
+            Err(_) => self.notice = Some(tr!("This conversation could not be saved on the device.").into()),
         }
     }
 
@@ -757,7 +757,7 @@ impl App {
             if let Some((mut h, chat)) = st.load(id).filter(|_| !title.is_empty()) {
                 h.title = title;
                 if st.save(&h, &chat).is_err() {
-                    self.notice = Some("The new title could not be saved.".into());
+                    self.notice = Some(tr!("The new title could not be saved.").into());
                 } else {
                     if let Some(open) = self.head.as_mut().filter(|o| o.id == h.id) {
                         open.title = h.title.clone();
@@ -775,7 +775,7 @@ impl App {
     fn delete_row(&mut self) {
         let Some((id, Mode::Delete)) = self.panel_row.take() else { return };
         if self.store.as_ref().is_some_and(|s| s.delete(&id).is_err()) {
-            self.notice = Some("The conversation could not be deleted.".into());
+            self.notice = Some(tr!("The conversation could not be deleted.").into());
         } else if self.head.as_ref().is_some_and(|h| h.id == id) {
             self.forget();
         }
@@ -787,7 +787,7 @@ impl App {
         self.panel_confirm_all = false;
         self.panel_row = None;
         if self.store.as_ref().is_some_and(|s| s.delete_all().is_err()) {
-            self.notice = Some("Not every conversation could be deleted.".into());
+            self.notice = Some(tr!("Not every conversation could be deleted.").into());
         } else if self.head.is_some() {
             self.forget();
         }
@@ -1071,7 +1071,7 @@ impl App {
             }
             Msg::Failed { code, permission } => {
                 let words = if code.as_deref() == Some(HEARD_NOTHING) {
-                    "No words could be made out. Hold the button, speak, and let go to send."
+                    tr!("No words could be made out. Hold the button, speak, and let go to send.")
                 } else {
                     plain_for(self.ask_kind(), code.as_deref(), permission.as_deref())
                 };
@@ -1125,8 +1125,10 @@ impl App {
             Msg::ModelFailed(words) => self.notice = Some(words.to_string()),
             Msg::LicenseOpened(ok) => {
                 self.notice = (!ok).then(|| match self.model.as_ref().and_then(|m| m.offer.as_ref()) {
-                    Some(o) => format!("The licence could not be opened here. Its text is at {}", o.license_url),
-                    None => "The licence could not be opened here.".to_string(),
+                    Some(o) => {
+                        tr!("The licence could not be opened here. Its text is at {address}", address = o.license_url)
+                    }
+                    None => tr!("The licence could not be opened here.").to_string(),
                 });
             }
             Msg::Picked(p) => {
@@ -1837,7 +1839,7 @@ pub fn run(cmd: Sender<Cmd>, rx: channel::Channel<Msg>, msg_tx: channel::Sender<
         }
     }
     let window = xdg.create_window(surface, WindowDecorations::RequestServer, &qh);
-    window.set_title("Assistant");
+    window.set_title(tr!("Assistant"));
     window.set_app_id("glassine-assistant");
     window.set_min_size(Some((240, 320)));
     window.commit();

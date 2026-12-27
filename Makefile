@@ -21,6 +21,7 @@ fmt:
 TESTFEATURES = --features glassine-assistant-service/test-hooks
 
 check: engine engine-smoke engine-unit
+	tools/i18n check
 	$(CARGO) fmt --all --check
 	$(CARGO) clippy --workspace --all-targets --locked $(TESTFEATURES) -- -D warnings
 	$(CARGO) test --workspace --locked $(TESTFEATURES)
@@ -31,7 +32,7 @@ test:
 	$(CARGO) test --workspace --locked $(TESTFEATURES)
 
 # binaries (the service, the command line client, the app) to $(PREFIX)/bin, the app's desktop entry to
-# $(PREFIX)/share/applications, data to $(PREFIX)/share/glassine/assistant, docs to
+# $(PREFIX)/share/applications, its translations to $(PREFIX)/share/locale (needs python3), data to $(PREFIX)/share/glassine/assistant, docs to
 # $(PREFIX)/share/doc/glassine-assistant, the session bus service file to
 # $(PREFIX)/share/dbus-1/services. The release build has no `test-hooks`. The stub engine is
 # not installed: the real engine is a package of its own (`engine_command`); `install-stub` is
@@ -41,6 +42,7 @@ install: build
 	install -Dm755 target/release/glassine-assistant $(DESTDIR)$(PREFIX)/bin/glassine-assistant
 	install -Dm755 target/release/glassine-assistant-app $(DESTDIR)$(PREFIX)/bin/glassine-assistant-app
 	install -Dm644 data/org.glassine.Assistant.desktop $(DESTDIR)$(PREFIX)/share/applications/org.glassine.Assistant.desktop
+	tools/i18n compile $(DESTDIR)$(PREFIX)/share/locale
 	install -Dm644 data/system-apps $(DESTDIR)$(PREFIX)/share/glassine/assistant/system-apps
 	install -Dm644 data/models.json $(DESTDIR)$(PREFIX)/share/glassine/assistant/models.json
 	install -Dm644 data/org.glassine.Assistant1.service $(DESTDIR)$(PREFIX)/share/dbus-1/services/org.glassine.Assistant1.service

@@ -1,0 +1,557 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+msgid ""
+msgstr ""
+"Content-Type: text/plain; charset=UTF-8\n"
+"Language: de\n"
+
+#: crates/app/src/audio.rs
+msgid "The sound system is not running. Restart the device and try again."
+msgstr "Das Tonsystem läuft nicht. Starte das Gerät neu und versuche es noch einmal."
+
+#: crates/app/src/audio.rs
+msgid "No microphone was found. Connect one, or type or write your question."
+msgstr "Kein Mikrofon gefunden. Schließe eines an oder tippe oder schreibe deine Frage."
+
+#: crates/app/src/audio.rs
+msgid "No speaker was found, so the answer can't be read aloud."
+msgstr "Kein Lautsprecher gefunden, die Antwort kann nicht vorgelesen werden."
+
+#: crates/app/src/audio.rs
+msgid "This app may not use the microphone. Allow it in Settings, or type or write your question."
+msgstr "Diese App darf das Mikrofon nicht benutzen. Erlaube es in den Einstellungen oder tippe oder schreibe deine Frage."
+
+#: crates/app/src/audio.rs
+msgid "This app may not play sound. Allow it in Settings."
+msgstr "Diese App darf keinen Ton abspielen. Erlaube es in den Einstellungen."
+
+#: crates/app/src/audio.rs
+msgid "Nothing was heard. Check that the microphone is on, then hold the button and speak."
+msgstr "Es war nichts zu hören. Prüfe, ob das Mikrofon an ist, halte dann die Taste und sprich."
+
+#: crates/app/src/audio.rs
+msgid "The microphone could not be used. Try again, or type your question."
+msgstr "Das Mikrofon ließ sich nicht benutzen. Versuche es noch einmal oder tippe deine Frage."
+
+#: crates/app/src/audio.rs
+msgid "The sound could not be played. Try again."
+msgstr "Der Ton ließ sich nicht abspielen. Versuche es noch einmal."
+
+#: crates/app/src/chat.rs
+msgid "Stopped."
+msgstr "Angehalten."
+
+#: crates/app/src/chat.rs
+msgid "The answer was cut short."
+msgstr "Die Antwort wurde abgeschnitten."
+
+#: crates/app/src/chat.rs
+msgid "The assistant did not answer this."
+msgstr "Der Assistent hat das nicht beantwortet."
+
+#: crates/app/src/chat.rs
+msgid "The assistant had nothing to say."
+msgstr "Der Assistent hatte nichts zu sagen."
+
+#: crates/app/src/chat.rs
+msgid "The installed model can't look at images. Ask with words only."
+msgstr "Das installierte Modell kann keine Bilder ansehen. Frage nur mit Worten."
+
+#: crates/app/src/chat.rs
+msgid "The installed model can't understand speech. Type or write your question."
+msgstr "Das installierte Modell versteht keine Sprache. Tippe oder schreibe deine Frage."
+
+#: crates/app/src/chat.rs
+msgid "The installed model has no voice to read aloud."
+msgstr "Das installierte Modell hat keine Stimme zum Vorlesen."
+
+#: crates/app/src/chat.rs
+msgid "The installed model can't use tools. Switch them off for this conversation."
+msgstr "Das installierte Modell kann keine Werkzeuge benutzen. Schalte sie für dieses Gespräch aus."
+
+#: crates/app/src/chat.rs
+msgid "That image is too large to send. Choose a smaller one."
+msgstr "Dieses Bild ist zu groß zum Senden. Wähle ein kleineres."
+
+#: crates/app/src/chat.rs
+msgid "That recording is too long. Hold the button for a shorter question."
+msgstr "Diese Aufnahme ist zu lang. Halte die Taste für eine kürzere Frage."
+
+#: crates/app/src/chat.rs
+msgid "That answer is too long to read aloud at once."
+msgstr "Diese Antwort ist zu lang, um sie am Stück vorzulesen."
+
+#: crates/app/src/chat.rs
+msgid "The recording could not be understood. Hold the button and try again."
+msgstr "Die Aufnahme war nicht zu verstehen. Halte die Taste und versuche es noch einmal."
+
+#: crates/app/src/chat.rs
+msgid "The image could not be read. Choose another one."
+msgstr "Das Bild ließ sich nicht lesen. Wähle ein anderes."
+
+#: crates/app/src/chat.rs
+msgid "The assistant could not be started. Try again in a moment."
+msgstr "Der Assistent ließ sich nicht starten. Versuche es gleich noch einmal."
+
+#: crates/app/src/chat.rs
+msgid "The assistant works for this app only while it is in front. Open the app and try again."
+msgstr "Der Assistent arbeitet für diese App nur, solange sie vorne ist. Öffne die App und versuche es noch einmal."
+
+#: crates/app/src/chat.rs
+msgid "This app may not use the system's tools. Switch them off for this conversation, or allow it in Settings."
+msgstr "Diese App darf die Werkzeuge des Systems nicht benutzen. Schalte sie für dieses Gespräch aus oder erlaube es in den Einstellungen."
+
+#: crates/app/src/chat.rs
+msgid "Allow this app to use the assistant in Settings, then try again."
+msgstr "Erlaube dieser App den Assistenten in den Einstellungen und versuche es dann noch einmal."
+
+#: crates/app/src/chat.rs
+msgid "This app may not use the assistant while it is in the background."
+msgstr "Diese App darf den Assistenten nicht im Hintergrund benutzen."
+
+#: crates/app/src/chat.rs
+msgid "This app is not allowed to use the assistant. You can allow it in Settings."
+msgstr "Diese App darf den Assistenten nicht benutzen. Du kannst es in den Einstellungen erlauben."
+
+#: crates/app/src/chat.rs
+msgid "The system could not tell which app is asking. Start the app from the launcher."
+msgstr "Das System konnte nicht erkennen, welche App fragt. Starte die App über die App-Übersicht."
+
+#: crates/app/src/chat.rs
+msgid "Not enough free memory right now. Close an app and try again."
+msgstr "Gerade ist zu wenig Speicher frei. Schließe eine App und versuche es noch einmal."
+
+#: crates/app/src/chat.rs
+msgid "No assistant model is installed."
+msgstr "Es ist kein Modell für den Assistenten installiert."
+
+#: crates/app/src/chat.rs
+msgid "The installed model can't do that."
+msgstr "Das installierte Modell kann das nicht."
+
+#: crates/app/src/chat.rs
+msgid "That is too much to send at once. Make the question shorter."
+msgstr "Das ist zu viel auf einmal. Kürze die Frage."
+
+#: crates/app/src/chat.rs
+msgid "The assistant is busy with another answer. Wait a moment and try again."
+msgstr "Der Assistent arbeitet an einer anderen Antwort. Warte kurz und versuche es noch einmal."
+
+#: crates/app/src/chat.rs
+msgid "The assistant stopped working. Try again in a moment."
+msgstr "Der Assistent wurde unerwartet beendet. Versuche es gleich noch einmal."
+
+#: crates/app/src/chat.rs
+msgid "Something went wrong with that question. Try again."
+msgstr "Bei dieser Frage ging etwas schief. Versuche es noch einmal."
+
+#: crates/app/src/chat.rs
+msgid "The assistant could not answer. Try again."
+msgstr "Der Assistent konnte nicht antworten. Versuche es noch einmal."
+
+#: crates/app/src/media.rs
+msgid "That file is not a picture the assistant can read. Choose a PNG or JPEG image."
+msgstr "Diese Datei ist kein Bild, das der Assistent lesen kann. Wähle ein PNG- oder JPEG-Bild."
+
+#: crates/app/src/media.rs
+msgid "That image is too large. Choose a smaller one, or take a screenshot."
+msgstr "Dieses Bild ist zu groß. Wähle ein kleineres oder nimm einen Screenshot auf."
+
+#: crates/app/src/media.rs
+msgid "The image could not be opened. Choose another one."
+msgstr "Das Bild ließ sich nicht öffnen. Wähle ein anderes."
+
+#: crates/app/src/model.rs
+msgid "There is not enough free space on this device for the model. Free some space, then try again."
+msgstr "Auf diesem Gerät ist nicht genug Platz für das Modell. Schaffe Platz und versuche es dann noch einmal."
+
+#: crates/app/src/model.rs
+msgid "The download was interrupted because the connection failed. Check the network, then try again: it continues where it stopped."
+msgstr "Das Laden brach ab, weil die Verbindung ausfiel. Prüfe das Netzwerk und versuche es noch einmal: Es geht dort weiter, wo es aufgehört hat."
+
+#: crates/app/src/model.rs
+msgid "The server did not give the model. Try again in a while."
+msgstr "Der Server hat das Modell nicht geliefert. Versuche es später noch einmal."
+
+#: crates/app/src/model.rs
+msgid "The downloaded file is not the one that was expected, so it was deleted. Try again."
+msgstr "Die geladene Datei ist nicht die erwartete und wurde gelöscht. Versuche es noch einmal."
+
+#: crates/app/src/model.rs
+msgid "The model could not be set up on this device. Try again."
+msgstr "Das Modell ließ sich auf diesem Gerät nicht einrichten. Versuche es noch einmal."
+
+#: crates/app/src/model.rs
+msgid "The model could not be installed. Try again."
+msgstr "Das Modell ließ sich nicht installieren. Versuche es noch einmal."
+
+#: crates/app/src/model.rs
+msgid "The download is still stopping. Try again in a moment."
+msgstr "Das Laden wird noch angehalten. Versuche es gleich noch einmal."
+
+#: crates/app/src/model.rs
+msgid "The model on offer has changed. Close the assistant and open it again."
+msgstr "Das angebotene Modell hat sich geändert. Schließe den Assistenten und öffne ihn wieder."
+
+#: crates/app/src/model.rs
+msgid "The assistant service could not be reached. Try again in a moment."
+msgstr "Der Assistentendienst ist nicht erreichbar. Versuche es gleich noch einmal."
+
+#: crates/app/src/panel.rs
+msgid "Conversations"
+msgstr "Gespräche"
+
+#: crates/app/src/panel.rs
+msgid "Delete the conversation for good?"
+msgstr "Das Gespräch endgültig löschen?"
+
+#: crates/app/src/panel.rs
+msgid "Delete all {n} conversations for good?"
+msgstr "Alle {n} Gespräche endgültig löschen?"
+
+#: crates/app/src/panel.rs
+msgid "Delete all"
+msgstr "Alle löschen"
+
+#: crates/app/src/panel.rs
+msgid "Keep"
+msgstr "Behalten"
+
+#: crates/app/src/panel.rs
+msgid "Keep new ones: on"
+msgstr "Neue behalten: ein"
+
+#: crates/app/src/panel.rs
+msgid "Keep new ones: off"
+msgstr "Neue behalten: aus"
+
+#: crates/app/src/panel.rs
+msgid "Nothing here yet."
+msgstr "Noch nichts hier."
+
+#: crates/app/src/panel.rs
+msgid "Conversations are not kept."
+msgstr "Gespräche werden nicht behalten."
+
+#: crates/app/src/panel.rs
+msgid "Save"
+msgstr "Sichern"
+
+#: crates/app/src/panel.rs
+msgid "Cancel"
+msgstr "Abbrechen"
+
+#: crates/app/src/panel.rs
+msgid "Delete it for good?"
+msgstr "Endgültig löschen?"
+
+#: crates/app/src/panel.rs
+msgid "Delete"
+msgstr "Löschen"
+
+#: crates/app/src/panel.rs
+msgid "Rename"
+msgstr "Umbenennen"
+
+#: crates/app/src/panel.rs
+msgid "Newer"
+msgstr "Neuere"
+
+#: crates/app/src/panel.rs
+msgid "Older"
+msgstr "Ältere"
+
+#: crates/app/src/portal.rs
+msgid "The system's file and screenshot dialogs are not available right now. Try again in a moment."
+msgstr "Die Dialoge des Systems für Dateien und Screenshots sind gerade nicht verfügbar. Versuche es gleich noch einmal."
+
+#: crates/app/src/portal.rs
+msgid "Add an image"
+msgstr "Bild hinzufügen"
+
+#: crates/app/src/portal.rs
+msgid "Images"
+msgstr "Bilder"
+
+#: crates/app/src/scene.rs
+msgid "Stop"
+msgstr "Stopp"
+
+#: crates/app/src/scene.rs
+msgid "Send"
+msgstr "Senden"
+
+#: crates/app/src/scene.rs
+msgid "Transcribing…"
+msgstr "Wird verschriftlicht …"
+
+#: crates/app/src/scene.rs
+msgid "Allow"
+msgstr "Erlauben"
+
+#: crates/app/src/scene.rs
+msgid "Don't"
+msgstr "Ablehnen"
+
+#: crates/app/src/scene.rs
+msgid "Loading the model…"
+msgstr "Modell wird geladen …"
+
+#: crates/app/src/scene.rs
+msgid "Thinking…"
+msgstr "Denkt nach …"
+
+#: crates/app/src/scene.rs
+msgid "Stop reading"
+msgstr "Vorlesen beenden"
+
+#: crates/app/src/scene.rs
+msgid "Read aloud"
+msgstr "Vorlesen"
+
+#: crates/app/src/scene.rs
+msgid "Ask the assistant anything."
+msgstr "Frag den Assistenten, was du willst."
+
+#: crates/app/src/scene.rs
+msgid "Type, write with the pen, speak, or show an image. It all stays on this device."
+msgstr "Tippe, schreibe, sprich oder zeig ein Bild. Alles bleibt auf diesem Gerät."
+
+#: crates/app/src/scene.rs
+msgid "New"
+msgstr "Neu"
+
+#: crates/app/src/scene.rs
+msgid "Aloud: on"
+msgstr "Ton: ein"
+
+#: crates/app/src/scene.rs
+msgid "Aloud: off"
+msgstr "Ton: aus"
+
+#: crates/app/src/scene.rs
+msgid "Tools"
+msgstr "Werkzeuge"
+
+#: crates/app/src/scene.rs crates/app/src/wl.rs
+msgid "Assistant"
+msgstr "Assistent"
+
+#: crates/app/src/scene.rs
+msgid "Write here with the pen"
+msgstr "Hier mit dem Stift schreiben"
+
+#: crates/app/src/scene.rs
+msgid "Handwriting is not available"
+msgstr "Handschrift ist nicht verfügbar"
+
+#: crates/app/src/scene.rs
+msgid "Use"
+msgstr "Übernehmen"
+
+#: crates/app/src/scene.rs
+msgid "Clear"
+msgstr "Leeren"
+
+#: crates/app/src/scene.rs
+msgid "Listening… release to send"
+msgstr "Hört zu … Loslassen sendet"
+
+#: crates/app/src/scene.rs
+msgid "Ask something…"
+msgstr "Frag etwas …"
+
+#: crates/app/src/scene.rs
+msgid "Pen"
+msgstr "Stift"
+
+#: crates/app/src/scene.rs
+msgid "Listening…"
+msgstr "Hört zu …"
+
+#: crates/app/src/scene.rs
+msgid "Hold to talk"
+msgstr "Sprechen"
+
+#: crates/app/src/scene.rs crates/app/src/store.rs
+msgid "Image"
+msgstr "Bild"
+
+#: crates/app/src/scene.rs
+msgid "Screenshot"
+msgstr "Screenshot"
+
+#: crates/app/src/scene.rs
+msgid "The assistant needs its model"
+msgstr "Der Assistent braucht sein Modell"
+
+#: crates/app/src/scene.rs
+msgid "It is downloaded once and then works on this device alone. Nothing you say or write is sent anywhere."
+msgstr "Es wird einmal geladen und arbeitet dann nur auf diesem Gerät. Nichts von dem, was du sagst oder schreibst, wird irgendwohin gesendet."
+
+#: crates/app/src/scene.rs
+msgid "Download {size}, needs {room} on this device"
+msgstr "{size} laden, braucht {room} auf diesem Gerät"
+
+#: crates/app/src/scene.rs
+msgid "From {source}"
+msgstr "Von {source}"
+
+#: crates/app/src/scene.rs
+msgid "Licence: {name}"
+msgstr "Lizenz: {name}"
+
+#: crates/app/src/scene.rs
+msgid "Read the licence"
+msgstr "Lizenz lesen"
+
+#: crates/app/src/scene.rs
+msgid "Downloading… {done} of {total}"
+msgstr "Wird geladen … {done} von {total}"
+
+#: crates/app/src/scene.rs
+msgid "Checking what was downloaded…"
+msgstr "Geladenes wird geprüft …"
+
+#: crates/app/src/scene.rs
+msgid "Setting the model up…"
+msgstr "Modell wird eingerichtet …"
+
+#: crates/app/src/scene.rs
+msgid "By tapping Download you accept the licence above."
+msgstr "Wenn du auf „Laden“ tippst, nimmst du die Lizenz oben an."
+
+#: crates/app/src/scene.rs
+msgid "Try again"
+msgstr "Noch einmal"
+
+#: crates/app/src/scene.rs
+msgid "Download"
+msgstr "Laden"
+
+#: crates/app/src/store.rs
+msgid "Jan"
+msgstr "Jan."
+
+#: crates/app/src/store.rs
+msgid "Feb"
+msgstr "Feb."
+
+#: crates/app/src/store.rs
+msgid "Mar"
+msgstr "März"
+
+#: crates/app/src/store.rs
+msgid "Apr"
+msgstr "Apr."
+
+#: crates/app/src/store.rs
+msgid "May"
+msgstr "Mai"
+
+#: crates/app/src/store.rs
+msgid "Jun"
+msgstr "Juni"
+
+#: crates/app/src/store.rs
+msgid "Jul"
+msgstr "Juli"
+
+#: crates/app/src/store.rs
+msgid "Aug"
+msgstr "Aug."
+
+#: crates/app/src/store.rs
+msgid "Sep"
+msgstr "Sept."
+
+#: crates/app/src/store.rs
+msgid "Oct"
+msgstr "Okt."
+
+#: crates/app/src/store.rs
+msgid "Nov"
+msgstr "Nov."
+
+#: crates/app/src/store.rs
+msgid "Dec"
+msgstr "Dez."
+
+#: crates/app/src/store.rs
+msgid "{day} {month}"
+msgstr "{day}. {month}"
+
+#: crates/app/src/tools.rs
+msgid "{name}: {text}…"
+msgstr "{name}: {text} …"
+
+#: crates/app/src/tools.rs
+msgid "{name} asks:"
+msgstr "{name} fragt:"
+
+#: crates/app/src/tools.rs
+msgid "{name}: {text} – done"
+msgstr "{name}: {text} – erledigt"
+
+#: crates/app/src/tools.rs
+msgid "{name}: it did not work. {text}"
+msgstr "{name}: Das hat nicht geklappt. {text}"
+
+#: crates/app/src/tools.rs
+msgid "{name}: {text} – not done"
+msgstr "{name}: {text} – nicht ausgeführt"
+
+#: crates/app/src/tools.rs
+msgid "{name}: {text} – stopped"
+msgstr "{name}: {text} – angehalten"
+
+#: crates/app/src/tools.rs
+msgid "You are asked before a tool changes anything."
+msgstr "Bevor ein Werkzeug etwas ändert, wirst du gefragt."
+
+#: crates/app/src/tools.rs
+msgid "Tools in this conversation"
+msgstr "Werkzeuge in diesem Gespräch"
+
+#: crates/app/src/tools.rs
+msgid "On"
+msgstr "Ein"
+
+#: crates/app/src/tools.rs
+msgid "Off"
+msgstr "Aus"
+
+#: crates/app/src/wl.rs
+msgid "That was too short. Hold the button while you speak."
+msgstr "Das war zu kurz. Halte die Taste, während du sprichst."
+
+#: crates/app/src/wl.rs
+msgid "This conversation could not be saved on the device."
+msgstr "Dieses Gespräch ließ sich nicht auf dem Gerät sichern."
+
+#: crates/app/src/wl.rs
+msgid "That conversation could not be opened."
+msgstr "Dieses Gespräch ließ sich nicht öffnen."
+
+#: crates/app/src/wl.rs
+msgid "The new title could not be saved."
+msgstr "Der neue Titel ließ sich nicht sichern."
+
+#: crates/app/src/wl.rs
+msgid "The conversation could not be deleted."
+msgstr "Das Gespräch ließ sich nicht löschen."
+
+#: crates/app/src/wl.rs
+msgid "Not every conversation could be deleted."
+msgstr "Nicht alle Gespräche ließen sich löschen."
+
+#: crates/app/src/wl.rs
+msgid "No words could be made out. Hold the button, speak, and let go to send."
+msgstr "Es waren keine Worte zu verstehen. Halte die Taste, sprich und lass zum Senden los."
+
+#: crates/app/src/wl.rs
+msgid "The licence could not be opened here. Its text is at {address}"
+msgstr "Die Lizenz ließ sich hier nicht öffnen. Ihr Text steht unter {address}"
+
+#: crates/app/src/wl.rs
+msgid "The licence could not be opened here."
+msgstr "Die Lizenz ließ sich hier nicht öffnen."

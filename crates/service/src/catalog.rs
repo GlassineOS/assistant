@@ -198,7 +198,7 @@ fn parse_entry(v: &Value, origin: &Path) -> Result<Entry, String> {
         source_url,
         license_name: str_of(lic, "name").map_err(ctx)?.to_string(),
         license_url,
-        license_summary: lic.get("summary").and_then(|s| s.as_str()).unwrap_or("").to_string(),
+        license_summary: crate::tools::worded(lic, "summary", &crate::tools::language()).unwrap_or_default(),
         files,
         post,
         manifest,

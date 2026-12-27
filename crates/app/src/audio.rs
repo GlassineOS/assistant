@@ -42,18 +42,20 @@ impl AudioError {
     /// What the person reads (spec 002 FR-010): what happened and what they can do.
     pub fn plain(&self, input: bool) -> &'static str {
         match (self, input) {
-            (AudioError::NoServer, _) => "The sound system is not running. Restart the device and try again.",
-            (AudioError::NoDevice, true) => "No microphone was found. Connect one, or type or write your question.",
-            (AudioError::NoDevice, false) => "No speaker was found, so the answer can't be read aloud.",
+            (AudioError::NoServer, _) => tr!("The sound system is not running. Restart the device and try again."),
+            (AudioError::NoDevice, true) => {
+                tr!("No microphone was found. Connect one, or type or write your question.")
+            }
+            (AudioError::NoDevice, false) => tr!("No speaker was found, so the answer can't be read aloud."),
             (AudioError::Refused, true) => {
-                "This app may not use the microphone. Allow it in Settings, or type or write your question."
+                tr!("This app may not use the microphone. Allow it in Settings, or type or write your question.")
             }
-            (AudioError::Refused, false) => "This app may not play sound. Allow it in Settings.",
+            (AudioError::Refused, false) => tr!("This app may not play sound. Allow it in Settings."),
             (AudioError::Silent, _) => {
-                "Nothing was heard. Check that the microphone is on, then hold the button and speak."
+                tr!("Nothing was heard. Check that the microphone is on, then hold the button and speak.")
             }
-            (AudioError::Other(_), true) => "The microphone could not be used. Try again, or type your question.",
-            (AudioError::Other(_), false) => "The sound could not be played. Try again.",
+            (AudioError::Other(_), true) => tr!("The microphone could not be used. Try again, or type your question."),
+            (AudioError::Other(_), false) => tr!("The sound could not be played. Try again."),
         }
     }
 }

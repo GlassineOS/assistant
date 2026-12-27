@@ -1,0 +1,137 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""The interface's texts and their translations (spec 002 FR-009).
+  tools/i18n update         brings po/*.po up to the source: new texts empty, texts no longer used removed
+  tools/i18n check          fails when a catalogue lacks a text, has one too many, or changes a placeholder
+  tools/i18n compile DIR    writes DIR/LANG/LC_MESSAGES/glassine-assistant.mo
+  tools/i18n mark DIR       the test language "zz": every text between ⟦ and ⟧
+The texts are what stands in tr!() of the app (crates/app/src/text.rs)."""
+import glob
+import os
+import re
+import struct
+import sys
+
+ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
+ESC = {"n": "\n", "t": "\t", "\\": "\\", '"': '"', "'": "'", "0": "\0"}
+LIT = re.compile(r'"((?:[^"\\]|\\.)*)"', re.S)
+
+
+def unescape(s):
+    s = re.sub(r"\\\n\s*", "", s)
+    s = re.sub(r"\\u\{([0-9a-fA-F]+)\}", lambda m: chr(int(m[1], 16)), s)
+    s = re.sub(r"(?:\\x[0-9a-fA-F]{2})+", lambda m: bytes.fromhex(m[0].replace("\\x", "")).decode(), s)
+    return re.sub(r"\\(.)", lambda m: ESC[m[1]], s)
+
+
+def source():
+    """text -> where it stands"""
+    found = {}
+    for path in sorted(glob.glob(ROOT + "/crates/app/src/*.rs")):
+        src = open(path, encoding="utf-8").read().split("#[cfg(test)]\nmod")[0]
+        for m in re.finditer(r"(?<!\w)tr!\(\s*", src):
+            line = src.count("\n", 0, m.start()) + 1
+            if re.match(r"\s*//", src[src.rfind("\n", 0, m.start()) + 1:m.start()]):
+                continue
+            t, where = LIT.match(src, m.end()), "%s:%d" % (os.path.relpath(path, ROOT), line)
+            if not t:
+                sys.exit("%s: tr!() without its text" % where)
+            found.setdefault(unescape(t[1]), []).append(where)
+    return found
+
+
+def quote(s):
+    return '"%s"' % s.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n").replace("\t", "\\t")
+
+
+def read(path):
+    """(the head, {key: translation}, {key: comment lines})"""
+    words, notes, cur, note = {}, {}, {}, []
+
+    def end():
+        if "msgid" in cur:
+            key = (cur["msgctxt"] + "\4" if "msgctxt" in cur else "") + cur["msgid"]
+            words[key] = cur.get("msgstr", "")
+            notes[key] = [n for n in note]
+        cur.clear()
+        note.clear()
+
+    field = None
+    for line in open(path, encoding="utf-8"):
+        line = line.rstrip("\n")
+        if not line:
+            end()
+        elif line.startswith("#"):
+            if line.startswith("# "):
+                note.append(line)
+        else:
+            m = re.match(r'(msgctxt|msgid|msgstr)?\s*"(.*)"$', line)
+            field = m[1] or field
+            cur[field] = cur.get(field, "") + unescape(m[2])
+    end()
+    return words.pop("", ""), words, notes
+
+
+def write(path, head, words, notes, found):
+    with open(path, "w", encoding="utf-8") as f:
+        f.write('# SPDX-License-Identifier: GPL-2.0-or-later\nmsgid ""\nmsgstr ""\n' + "".join(quote(l) + "\n" for l in head.splitlines(True)))
+        for key in sorted(found, key=lambda k: (re.sub(r":\d+$", "", found[k][0]), int(found[k][0].rsplit(":", 1)[1]))):
+            ctx, _, text = key.rpartition("\4")
+            f.write("\n")
+            f.writelines(n + "\n" for n in notes.get(key, []))
+            f.write("#: %s\n" % " ".join(sorted({w.rsplit(":", 1)[0] for w in found[key]})))
+            if ctx:
+                f.write("msgctxt %s\n" % quote(ctx))
+            f.write("msgid %s\nmsgstr %s\n" % (quote(text), quote(words.get(key, ""))))
+
+
+def holes(s):
+    return sorted(re.findall(r"\{\w+\}", s)), re.findall(r"%[-+0#]*[\d.*]*l*[a-zA-Z%]", s)
+
+
+def compile_(to, words):
+    items = sorted((k.encode(), v.encode()) for k, v in dict(words, **{"": "Content-Type: text/plain; charset=UTF-8\n"}).items() if v)
+    n, data = len(items), b""
+    base, tables = 28 + 16 * n, [[], []]
+    for t in (0, 1):
+        for it in items:
+            tables[t] += [len(it[t]), base + len(data)]
+            data += it[t] + b"\0"
+    os.makedirs(os.path.dirname(to), exist_ok=True)
+    with open(to, "wb") as f:
+        f.write(struct.pack("<7I", 0x950412DE, 0, n, 28, 28 + 8 * n, 0, 0) + struct.pack("<%dI" % (4 * n), *tables[0], *tables[1]) + data)
+
+
+def main():
+    what = sys.argv[1] if len(sys.argv) > 1 else ""
+    pos = sorted(glob.glob(ROOT + "/po/*.po"))
+    if what == "compile":
+        for p in pos:
+            compile_("%s/%s/LC_MESSAGES/glassine-assistant.mo" % (sys.argv[2], os.path.basename(p)[:-3]), read(p)[1])
+    elif what == "mark":
+        compile_(sys.argv[2] + "/zz/LC_MESSAGES/glassine-assistant.mo", {k: "⟦%s⟧" % k.rpartition("\4")[2] for k in source()})
+    elif what == "update":
+        found = source()
+        for p in pos:
+            head, words, notes = read(p)
+            write(p, head, words, notes, found)
+            print("%s: %d texts, %d to translate" % (os.path.basename(p), len(found), sum(not words.get(k) for k in found)))
+    elif what == "check":
+        found, bad = source(), 0
+        for p in pos:
+            _, words, _ = read(p)
+            l = ["to translate: " + quote(k) for k in found if not words.get(k)] + ["not in the source: " + quote(k) for k in words if k not in found]
+            for k, v in words.items():
+                t = k.rpartition("\4")[2]
+                if v and holes(t) != holes(v):
+                    l.append("other placeholders: " + quote(t))
+                if v and (t[:1].isspace(), t[-1:].isspace()) != (v[:1].isspace(), v[-1:].isspace()):
+                    l.append("other space at an end: " + quote(t))
+            bad += len(l)
+            print("\n".join("FAIL %s: %s" % (os.path.basename(p), x) for x in l) or "ok   %s: %d texts" % (os.path.basename(p), len(words)))
+        sys.exit(bad > 0)
+    else:
+        sys.exit(__doc__)
+
+
+main()

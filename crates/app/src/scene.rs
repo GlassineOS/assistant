@@ -507,8 +507,8 @@ pub fn build(m: &mut dyn Measure, v: &View) -> Scene {
 
     // ---- the input zone at the bottom, sized from its parts ----
     let stoppable = v.chat.busy() || v.chat.speaking.is_some();
-    let btn_label = if stoppable { "Stop" } else { "Send" };
-    let btn_w = (m.width(FontKind::Button, "Send").max(m.width(FontKind::Button, "Stop")) + 36.0).max(88.0);
+    let btn_label = if stoppable { tr!("Stop") } else { tr!("Send") };
+    let btn_w = (m.width(FontKind::Button, tr!("Send")).max(m.width(FontKind::Button, tr!("Stop"))) + 36.0).max(88.0);
     let field_w = (w - 2.0 * PAD - btn_w - GAP).max(40.0);
     let lines = edit_lines(m, FontKind::Body, v.input, field_w - 2.0 * CARD_PAD - 3.0);
     // the last lines show, or those from the caret's on
@@ -543,7 +543,7 @@ pub fn build(m: &mut dyn Measure, v: &View) -> Scene {
         let thumb_h = t.images.iter().map(|th| th.h as f64).fold(0.0, f64::max);
         let transcribing = i == last && v.chat.transcribing();
         let q = if t.question.is_empty() && transcribing {
-            vec!["Transcribing…".to_string()]
+            vec![tr!("Transcribing…").to_string()]
         } else {
             wrap(b.m, FontKind::Body, &t.question, cw - 2.0 * CARD_PAD - thumbs_w)
         };
@@ -591,7 +591,7 @@ pub fn build(m: &mut dyn Measure, v: &View) -> Scene {
                 }
                 let by = y + sy + 4.0 + ch - CARD_PAD - TAP;
                 let mut bx = PAD + CARD_PAD;
-                for (label, a) in [("Allow", Action::Allow), ("Don't", Action::Refuse)] {
+                for (label, a) in [(tr!("Allow"), Action::Allow), (tr!("Don't"), Action::Refuse)] {
                     let r = Rect::new(bx, by, button_w(b.m, label).max(110.0), TAP);
                     let yes = a == Action::Allow;
                     b.boxed(true, r, if yes { BoxKind::Primary } else { BoxKind::Button });
@@ -614,9 +614,9 @@ pub fn build(m: &mut dyn Measure, v: &View) -> Scene {
             // it waits for the person, not the person for it
         } else if shown.trim().is_empty() && running {
             let s = match v.chat.phase {
-                Some(Phase::Loading) => "Loading the model…",
-                Some(Phase::Transcribing) => "Transcribing…",
-                _ => "Thinking…",
+                Some(Phase::Loading) => tr!("Loading the model…"),
+                Some(Phase::Transcribing) => tr!("Transcribing…"),
+                _ => tr!("Thinking…"),
             };
             if !(transcribing && t.question.is_empty()) {
                 b.text_item(true, PAD, y + sy, s, FontKind::Body, Colour::Sub, false);
@@ -667,7 +667,7 @@ pub fn build(m: &mut dyn Measure, v: &View) -> Scene {
         // reading aloud: one button under a finished answer, Stop while it is read
         if v.chat.readable(i).is_some() {
             let reading = v.chat.speaking == Some(i);
-            let label = if reading { "Stop reading" } else { "Read aloud" };
+            let label = if reading { tr!("Stop reading") } else { tr!("Read aloud") };
             let r = Rect::new(PAD, y + sy + 4.0, button_w(b.m, label), TAP);
             b.boxed(true, r, if reading { BoxKind::Primary } else { BoxKind::Button });
             let bh = b.m.line_height(FontKind::Button);
@@ -684,17 +684,13 @@ pub fn build(m: &mut dyn Measure, v: &View) -> Scene {
 
     if v.chat.turns.is_empty() {
         let cy = viewport.y + viewport.h * 0.38;
-        b.text_item(false, w / 2.0, cy, "Ask the assistant anything.", FontKind::Title, Colour::Ink, true);
+        b.text_item(false, w / 2.0, cy, tr!("Ask the assistant anything."), FontKind::Title, Colour::Ink, true);
         let th = b.m.line_height(FontKind::Title);
-        b.text_item(
-            false,
-            w / 2.0,
-            cy + th + 6.0,
-            "Type, write with the pen, speak, or show an image. It all stays on this device.",
-            FontKind::Small,
-            Colour::Sub,
-            true,
-        );
+        let how = tr!("Type, write with the pen, speak, or show an image. It all stays on this device.");
+        for (k, l) in wrap(b.m, FontKind::Small, how, w - 2.0 * PAD).iter().enumerate() {
+            let y = cy + th + 6.0 + k as f64 * (small + 2.0);
+            b.text_item(false, w / 2.0, y, l, FontKind::Small, Colour::Sub, true);
+        }
     }
 
     // ---- the bar on top ----
@@ -707,12 +703,20 @@ pub fn build(m: &mut dyn Measure, v: &View) -> Scene {
     } else {
         PAD
     };
-    let new_w = button_w(b.m, "New");
+    let system = c.tools.as_ref().filter(|t| !t.rows.is_empty());
+    // in a narrow window the buttons give up some of the room beside their words
+    let mut row =
+        vec![button_w(b.m, tr!("New")), button_w(b.m, tr!("Aloud: off")).max(button_w(b.m, tr!("Aloud: on")))];
+    row.extend(system.map(|_| button_w(b.m, tr!("Tools"))));
+    let n = row.len() as f64;
+    let over = title_x + row.iter().sum::<f64>() + (n - 1.0) * GAP + PAD - w;
+    let less = (over / n).clamp(0.0, 20.0);
+    let new_w = row[0] - less;
     let new_r = Rect::new(w - PAD - new_w, (BAR_H - TAP) / 2.0, new_w, TAP);
-    button(&mut b, new_r, "New", BoxKind::Button, Colour::Ink);
+    button(&mut b, new_r, tr!("New"), BoxKind::Button, Colour::Ink);
     hits.push((new_r, Action::New));
-    let aloud_label = if c.aloud { "Aloud: on" } else { "Aloud: off" };
-    let aloud_w = button_w(b.m, "Aloud: off").max(button_w(b.m, "Aloud: on"));
+    let aloud_label = if c.aloud { tr!("Aloud: on") } else { tr!("Aloud: off") };
+    let aloud_w = row[1] - less;
     let aloud_r = Rect::new(new_r.x - GAP - aloud_w, new_r.y, aloud_w, TAP);
     button(
         &mut b,
@@ -722,18 +726,17 @@ pub fn build(m: &mut dyn Measure, v: &View) -> Scene {
         if c.aloud { Colour::OnPrimary } else { Colour::Ink },
     );
     hits.push((aloud_r, Action::Aloud));
-    let system = c.tools.as_ref().filter(|t| !t.rows.is_empty());
     let mut left = aloud_r.x;
     if let Some(t) = system {
-        let tw = button_w(b.m, "Tools");
+        let tw = row[2] - less;
         let r = Rect::new(aloud_r.x - GAP - tw, new_r.y, tw, TAP);
         let (kind, col) = if t.any() { (BoxKind::Primary, Colour::OnPrimary) } else { (BoxKind::Button, Colour::Ink) };
-        button(&mut b, r, "Tools", kind, col);
+        button(&mut b, r, tr!("Tools"), kind, col);
         hits.push((r, Action::Tools));
         left = r.x;
     }
-    if title_x + b.m.width(FontKind::Title, "Assistant") + 8.0 <= left {
-        b.text_item(false, title_x, (BAR_H - th) / 2.0, "Assistant", FontKind::Title, Colour::Ink, false);
+    if title_x + b.m.width(FontKind::Title, tr!("Assistant")) + 8.0 <= left {
+        b.text_item(false, title_x, (BAR_H - th) / 2.0, tr!("Assistant"), FontKind::Title, Colour::Ink, false);
     }
     b.push(false, Shape::Bar(Rect::new(0.0, BAR_H - 1.0, w, 1.0), Colour::Sub), Rect::new(0.0, BAR_H - 1.0, w, 1.0));
 
@@ -795,24 +798,30 @@ pub fn build(m: &mut dyn Measure, v: &View) -> Scene {
             b.push(false, Shape::Ink(ink.clone()), bounds);
         }
         if p.ink.is_empty() {
-            let msg = if p.available { "Write here with the pen" } else { "Handwriting is not available" };
+            let msg = if p.available { tr!("Write here with the pen") } else { tr!("Handwriting is not available") };
             b.text_item(false, pad.x + pad.w / 2.0, pad.y + pad.h * 0.35, msg, FontKind::Body, Colour::Sub, true);
         }
         zy += pad_h + 8.0;
         // the reading, to check, and what to do with it
-        let use_w = button_w(b.m, "Use");
-        let clear_w = button_w(b.m, "Clear");
+        let use_w = button_w(b.m, tr!("Use"));
+        let clear_w = button_w(b.m, tr!("Clear"));
         let use_r = Rect::new(w - PAD - use_w, zy, use_w, TAP);
         let clear_r = Rect::new(use_r.x - GAP - clear_w, zy, clear_w, TAP);
         let ready = !p.text.trim().is_empty();
         button(
             &mut b,
             use_r,
-            "Use",
+            tr!("Use"),
             if ready { BoxKind::Primary } else { BoxKind::Button },
             if ready { Colour::OnPrimary } else { Colour::Sub },
         );
-        button(&mut b, clear_r, "Clear", BoxKind::Button, if p.ink.is_empty() { Colour::Sub } else { Colour::Ink });
+        button(
+            &mut b,
+            clear_r,
+            tr!("Clear"),
+            BoxKind::Button,
+            if p.ink.is_empty() { Colour::Sub } else { Colour::Ink },
+        );
         hits.push((use_r, Action::PenUse));
         hits.push((clear_r, Action::PenClear));
         let tw = clear_r.x - GAP - PAD;
@@ -853,7 +862,7 @@ pub fn build(m: &mut dyn Measure, v: &View) -> Scene {
             false,
             field.x + CARD_PAD,
             field.y + (field_h - lh) / 2.0 + 2.0,
-            "Listening… release to send",
+            tr!("Listening… release to send"),
             FontKind::Body,
             Colour::Ink,
             false,
@@ -864,7 +873,7 @@ pub fn build(m: &mut dyn Measure, v: &View) -> Scene {
                 false,
                 field.x + CARD_PAD,
                 field.y + (field_h - lh) / 2.0 + 2.0,
-                "Ask something…",
+                tr!("Ask something…"),
                 FontKind::Body,
                 Colour::Sub,
                 false,
@@ -906,14 +915,15 @@ pub fn build(m: &mut dyn Measure, v: &View) -> Scene {
     zy += field_h + 8.0;
     // the tools: pen, microphone (held), image, screenshot
     let tools: [(Action, &str, bool); 4] = [
-        (Action::Pen, "Pen", c.pen.is_some()),
-        (Action::Mic, if c.listening { "Listening…" } else { "Hold to talk" }, c.listening),
-        (Action::Image, "Image", false),
-        (Action::Screenshot, "Screenshot", false),
+        (Action::Pen, tr!("Pen"), c.pen.is_some()),
+        (Action::Mic, if c.listening { tr!("Listening…") } else { tr!("Hold to talk") }, c.listening),
+        (Action::Image, tr!("Image"), false),
+        (Action::Screenshot, tr!("Screenshot"), false),
     ];
     // each as wide as its words need, the rest of the row shared evenly (the microphone's keeps
     // its width while it listens)
-    let need = ["Pen", "Hold to talk", "Image", "Screenshot"].map(|l| b.m.width(FontKind::Button, l));
+    let need =
+        [tr!("Pen"), tr!("Hold to talk"), tr!("Image"), tr!("Screenshot")].map(|l| b.m.width(FontKind::Button, l));
     let spare = (w - 2.0 * PAD - 3.0 * GAP - need.iter().sum::<f64>()) / 4.0;
     let mut tx = PAD;
     for ((a, label, on), need) in tools.iter().zip(need) {
@@ -951,7 +961,7 @@ pub fn build_setup(m: &mut dyn Measure, st: &ModelState, notice: Option<&str>, w
     let mut hits = Vec::new();
     b.push(false, Shape::Fill(window), window);
     let th = b.m.line_height(FontKind::Title);
-    b.text_item(false, PAD, (BAR_H - th) / 2.0, "Assistant", FontKind::Title, Colour::Ink, false);
+    b.text_item(false, PAD, (BAR_H - th) / 2.0, tr!("Assistant"), FontKind::Title, Colour::Ink, false);
     b.push(false, Shape::Bar(Rect::new(0.0, BAR_H - 1.0, w, 1.0), Colour::Sub), Rect::new(0.0, BAR_H - 1.0, w, 1.0));
 
     let cw = w - 2.0 * PAD;
@@ -964,12 +974,12 @@ pub fn build_setup(m: &mut dyn Measure, st: &ModelState, notice: Option<&str>, w
             *y += step;
         }
     };
-    lines(&mut b, &mut y, "The assistant needs its model", FontKind::Title, Colour::Ink, th * 1.2);
+    lines(&mut b, &mut y, tr!("The assistant needs its model"), FontKind::Title, Colour::Ink, th * 1.2);
     y += 4.0;
     lines(
         &mut b,
         &mut y,
-        "It is downloaded once and then works on this device alone. Nothing you say or write is sent anywhere.",
+        tr!("It is downloaded once and then works on this device alone. Nothing you say or write is sent anywhere."),
         FontKind::Body,
         Colour::Ink,
         lh,
@@ -981,12 +991,16 @@ pub fn build_setup(m: &mut dyn Measure, st: &ModelState, notice: Option<&str>, w
         let inner = cw - 2.0 * CARD_PAD;
         let mut rows: Vec<(String, FontKind, Colour)> = vec![(o.name.clone(), FontKind::Body, Colour::Ink)];
         rows.push((
-            format!("Download {}, needs {} on this device", size_words(o.download_bytes), size_words(o.disk_bytes)),
+            tr!(
+                "Download {size}, needs {room} on this device",
+                size = size_words(o.download_bytes),
+                room = size_words(o.disk_bytes)
+            ),
             FontKind::Small,
             Colour::Ink,
         ));
-        rows.push((format!("From {}", o.source_name), FontKind::Small, Colour::Sub));
-        rows.push((format!("Licence: {}", o.license_name), FontKind::Small, Colour::Ink));
+        rows.push((tr!("From {source}", source = o.source_name), FontKind::Small, Colour::Sub));
+        rows.push((tr!("Licence: {name}", name = o.license_name), FontKind::Small, Colour::Ink));
         if !o.license_summary.is_empty() {
             rows.push((o.license_summary.clone(), FontKind::Small, Colour::Sub));
         }
@@ -1006,9 +1020,9 @@ pub fn build_setup(m: &mut dyn Measure, st: &ModelState, notice: Option<&str>, w
         }
         y += card_h + 10.0;
         // the licence text: a button that opens it
-        let lic_w = button_w(b.m, "Read the licence");
+        let lic_w = button_w(b.m, tr!("Read the licence"));
         let lic = Rect::new(PAD, y, lic_w, TAP);
-        button(&mut b, lic, "Read the licence", BoxKind::Button, Colour::Ink);
+        button(&mut b, lic, tr!("Read the licence"), BoxKind::Button, Colour::Ink);
         hits.push((lic, Action::ModelLicense));
         y += TAP + 14.0;
     }
@@ -1016,11 +1030,15 @@ pub fn build_setup(m: &mut dyn Measure, st: &ModelState, notice: Option<&str>, w
     if st.working() {
         let (words, frac) = match st.state.as_str() {
             "downloading" => (
-                format!("Downloading… {} of {}", size_words(st.done_bytes), size_words(st.total_bytes)),
+                tr!(
+                    "Downloading… {done} of {total}",
+                    done = size_words(st.done_bytes),
+                    total = size_words(st.total_bytes)
+                ),
                 if st.total_bytes > 0 { st.done_bytes as f64 / st.total_bytes as f64 } else { 0.0 },
             ),
-            "verifying" => ("Checking what was downloaded…".to_string(), 1.0),
-            _ => ("Setting the model up…".to_string(), 1.0),
+            "verifying" => (tr!("Checking what was downloaded…").to_string(), 1.0),
+            _ => (tr!("Setting the model up…").to_string(), 1.0),
         };
         let bar = Rect::new(PAD, y, cw, 18.0);
         b.boxed(false, bar, BoxKind::Field);
@@ -1035,9 +1053,9 @@ pub fn build_setup(m: &mut dyn Measure, st: &ModelState, notice: Option<&str>, w
         y += bar.h + 10.0;
         lines(&mut b, &mut y, &words, FontKind::Body, Colour::Ink, lh);
         if st.state == "downloading" {
-            let stop_w = button_w(b.m, "Stop");
+            let stop_w = button_w(b.m, tr!("Stop"));
             let stop = Rect::new(PAD, y + 4.0, stop_w, TAP);
-            button(&mut b, stop, "Stop", BoxKind::Button, Colour::Ink);
+            button(&mut b, stop, tr!("Stop"), BoxKind::Button, Colour::Ink);
             hits.push((stop, Action::ModelStop));
         }
     } else if st.offer.is_some() {
@@ -1072,15 +1090,15 @@ pub fn build_setup(m: &mut dyn Measure, st: &ModelState, notice: Option<&str>, w
             lines(
                 &mut b,
                 &mut y,
-                "By tapping Download you accept the licence above.",
+                tr!("By tapping Download you accept the licence above."),
                 FontKind::Small,
                 Colour::Sub,
                 small,
             );
             y += 6.0;
         }
-        let label = if st.state == "failed" { "Try again" } else { "Download" };
-        let bw = button_w(b.m, "Download").max(button_w(b.m, "Try again")) + 24.0;
+        let label = if st.state == "failed" { tr!("Try again") } else { tr!("Download") };
+        let bw = button_w(b.m, tr!("Download")).max(button_w(b.m, tr!("Try again"))) + 24.0;
         let r = Rect::new(PAD, y, bw, TAP + 6.0);
         button(&mut b, r, label, BoxKind::Primary, Colour::OnPrimary);
         hits.push((r, Action::ModelDownload));

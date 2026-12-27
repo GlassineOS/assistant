@@ -74,6 +74,9 @@ request ends within a bounded time with an answer or a plain error, and the serv
 - **FR-013**: The calendar offers: showing the entries of a day or period, and adding an event.
 - **FR-014**: The settings offer: the screen light, the size of text, the Wi-Fi, and how the device is
   doing (battery, light, Wi-Fi).
+- **FR-015**: What the person reads of a tool (its provider's name and purpose, what is done, what is
+  asked) is in the device's language where the provider has it, else English. What the model is told
+  stays English.
 
 ## Success criteria
 
