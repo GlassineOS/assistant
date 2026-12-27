@@ -21,7 +21,13 @@
           "bounds": {"$ref": "#/$defs/bounds"},
           "stream": {"type": "boolean"},
           "conversation": {"type": "string"},
-          "instruction": {"type": "string"}
+          "instruction": {"type": "string"},
+          "tools": {"type": "array", "items": {
+            "type": "object",
+            "required": ["name", "description", "parameters"],
+            "properties": {"name": {"type": "string", "pattern": "^[a-z][a-z0-9_]*$"}, "description": {"type": "string"}, "parameters": {"type": "object"}}
+          }},
+          "call": {"type": "boolean", "description": "false: the tools stay part of the prompt, but none is called any more"}
         }}},
         {"if": {"properties": {"op": {"const": "input"}}}, "then": {"required": ["request", "audio", "last"], "properties": {"request": {"type": "string"}, "audio": {"type": "string"}, "last": {"type": "boolean"}}}},
         {"if": {"properties": {"op": {"const": "step"}}}, "then": {"required": ["request"], "properties": {"request": {"type": "string"}}}},
@@ -61,8 +67,9 @@
     "piece": {
       "type": "object",
       "required": ["kind"],
-      "properties": {"kind": {"enum": ["text", "partial", "audio", "played"]}},
+      "properties": {"kind": {"enum": ["text", "partial", "audio", "played", "tool_call"]}},
       "allOf": [
+        {"if": {"properties": {"kind": {"const": "tool_call"}}}, "then": {"required": ["name", "arguments"], "properties": {"name": {"type": "string"}, "arguments": {"type": "object"}}}},
         {"if": {"properties": {"kind": {"enum": ["text", "partial", "played"]}}}, "then": {"required": ["text"], "properties": {"text": {"type": "string"}}}},
         {"if": {"properties": {"kind": {"const": "audio"}}}, "then": {"required": ["format", "rate", "channels", "data"], "properties": {"format": {"enum": ["pcm_s16le"]}, "rate": {"type": "integer", "minimum": 1}, "channels": {"type": "integer", "minimum": 1}, "data": {"type": "string"}, "text": {"type": "string"}, "continued": {"type": "boolean"}}}}
       ]
@@ -85,7 +92,8 @@
           "max_request_bytes": {"type": "integer", "minimum": 1},
           "max_parallel": {"type": "integer", "minimum": 1},
           "max_step_ms": {"type": "integer", "minimum": 1},
-          "memory_bytes": {"type": "integer", "minimum": 0}
+          "memory_bytes": {"type": "integer", "minimum": 0},
+          "tools": {"type": "boolean"}
         }
       },
       "step": {
@@ -96,7 +104,7 @@
           "ok": {"const": true},
           "pieces": {"type": "array", "items": {"$ref": "#/$defs/piece"}},
           "state": {"enum": ["more", "input", "done"]},
-          "reason": {"enum": ["finished", "length", "refused"]}
+          "reason": {"enum": ["finished", "length", "refused", "tool"]}
         },
         "if": {"properties": {"state": {"const": "done"}}},
         "then": {"required": ["reason"]}

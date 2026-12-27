@@ -233,7 +233,8 @@ fn an_image_question_sends_the_image_with_the_words() {
         let _ = tx.send(m);
     });
     let picked = media::load("harbour.png", png()).unwrap();
-    cmd.send(Cmd::Ask(Question { text: "What is this?".into(), images: vec![picked], aloud: false })).unwrap();
+    cmd.send(Cmd::Ask(Question { text: "What is this?".into(), images: vec![picked], aloud: false, tools: vec![] }))
+        .unwrap();
     assert_eq!(collect(&rx, true), ["connected", "started r1", "text A harbour. ", "end finished"]);
     let p = sent.lock().unwrap().take().unwrap();
     assert_eq!(p["input"]["text"], "What is this?");
@@ -256,7 +257,7 @@ fn an_image_alone_is_a_question() {
         let _ = tx.send(m);
     });
     let picked = media::load("a.png", png()).unwrap();
-    cmd.send(Cmd::Ask(Question { text: String::new(), images: vec![picked], aloud: false })).unwrap();
+    cmd.send(Cmd::Ask(Question { text: String::new(), images: vec![picked], aloud: false, tools: vec![] })).unwrap();
     assert_eq!(collect(&rx, true), ["connected", "failed Some(\"unsupported\") None"]);
     let p = sent.lock().unwrap().take().unwrap();
     assert!(p["input"].get("text").is_none() && p["input"]["images"].as_array().unwrap().len() == 1);
@@ -295,6 +296,7 @@ fn a_spoken_question_is_transcribed_and_then_asked() {
         prefix: "Please".into(),
         images: vec![],
         aloud: true,
+        tools: vec![],
     }))
     .unwrap();
     assert_eq!(
@@ -341,6 +343,7 @@ fn a_recording_without_words_is_a_plain_failure_and_asks_nothing() {
         prefix: String::new(),
         images: vec![],
         aloud: false,
+        tools: vec![],
     }))
     .unwrap();
     assert_eq!(collect(&rx, true), ["connected", "started r1", "failed Some(\"heard-nothing\") None"]);
@@ -470,4 +473,47 @@ fn a_kept_conversation_goes_on_with_what_was_said() {
     let said = seen[3].1["instruction"].as_str().unwrap();
     assert!(said.contains("Person: Who are you?\nAssistant: An assistant.") && !said.contains("before"), "{said}");
     drop(guard);
+}
+
+#[test]
+fn an_answer_with_tools_names_them_and_brings_the_persons_answer() {
+    let sent = std::sync::Arc::new(Mutex::new(Vec::new()));
+    let s2 = sent.clone();
+    let _g = serve("tools", move |s, next, turn| {
+        s2.lock().unwrap().push(turn["params"].clone());
+        say(s, json!({"id": turn["id"], "result": {"request": "r1", "priority": "foreground"}}));
+        let tool = |state: &str| json!({"event": "tool", "request": "r1", "call": "t1", "provider": "org.example.T", "name": "T", "tool": "x", "title": "Do it", "state": state, "summary": "Do it?"});
+        say(s, tool("ask"));
+        // the answer comes while the worker waits for events
+        let a = next().unwrap();
+        s2.lock().unwrap().push(json!([a["method"], a["params"]]));
+        say(s, json!({"id": a["id"], "result": {}}));
+        say(s, tool("done"));
+        say(s, json!({"event": "end", "request": "r1", "reason": "finished", "compute_ms": 3}));
+    });
+    let (tx, rx) = channel();
+    let cmd = spawn(move |m| {
+        let _ = tx.send(m);
+    });
+    // asked aloud too: it can't be spoken as it is written, the window reads it afterwards
+    let q = Question { aloud: true, tools: vec!["org.example.T".into()], ..Question::text("Hi") };
+    cmd.send(Cmd::Ask(q)).unwrap();
+    let (mut c, mut states) = (None, vec![]);
+    loop {
+        match rx.recv_timeout(Duration::from_secs(5)).unwrap() {
+            Msg::Connected(h) => c = Some(h),
+            Msg::Tool(call) => {
+                if states.is_empty() {
+                    c.as_mut().unwrap().tool_answer("r1", &call.id, true).unwrap();
+                }
+                states.push(call.line());
+            }
+            Msg::End(_) => break,
+            _ => {}
+        }
+    }
+    assert_eq!(states, ["T asks:", "T: Do it – done"]);
+    let sent = sent.lock().unwrap();
+    assert_eq!((&sent[0]["tools"], sent[0]["options"].get("speak")), (&json!(["org.example.T"]), None));
+    assert_eq!(sent[1], json!(["tool.answer", {"request": "r1", "call": "t1", "allow": true}]));
 }

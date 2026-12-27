@@ -109,10 +109,10 @@ the service runs, which the system's own apps keep true.
 
 | Method | Params | Result | Who |
 |---|---|---|---|
-| `hello` | | `version` (1), `app` (who the service takes the caller for), `sandboxed`, `permissions` (`use`, `background`), `capabilities` (`name`, `inputs`, `outputs`), `languages` (`code`, `quality`: `good`, `fair`, `basic`), `voices` (`id`, `language`, `fast`), `max_request_bytes`, `max_result_chars` | any |
+| `hello` | | `version` (1), `tools` (the installed model can use tools), `app` (who the service takes the caller for), `sandboxed`, `permissions` (`use`, `background`, `tools`), `capabilities` (`name`, `inputs`, `outputs`), `languages` (`code`, `quality`: `good`, `fair`, `basic`), `voices` (`id`, `language`, `fast`), `max_request_bytes`, `max_result_chars` | any |
 | `status` | | `engine`: `running`, `pid`, `starts`, `loaded`, `loads` | any |
-| `permission.get` | | the caller's `use`, `background` | any |
-| `permission.set` | `app`, `use`, `background` (each `allowed`, `refused`, `unasked`; one or both) | that app's states | unsandboxed only |
+| `permission.get` | | the caller's `use`, `background`, `tools` | any |
+| `permission.set` | `app`, `use`, `background`, `tools` (each `allowed`, `refused`, `unasked`; one or more) | that app's states | unsandboxed only |
 | `permission.list` | | `apps`: every app with a choice, and the system's, with its states | unsandboxed only |
 | `usage.list` | `app` (optional) | `entries`: `app`, `capability`, `started` (unix seconds), `compute_ms` | unsandboxed only |
 | `usage.clear` | `app` (optional) | `{}` | unsandboxed only |
@@ -121,12 +121,14 @@ the service runs, which the system's own apps keep true.
 | `model.install` | `accept_license` (true: the person has seen and accepted the licence), `model` (catalog id; default the offer), `license_url` (the address shown) | the state | unsandboxed only |
 | `model.cancel` | | the state | unsandboxed only |
 | `model.remove` | | the state | unsandboxed only |
-| `request.start` | `capability`, `input`, `options`, `bounds`, `private`, `priority` | `request` (id), `priority` | any with `use` |
+| `request.start` | `capability`, `input`, `options`, `bounds`, `private`, `priority`, `tools` | `request` (id), `priority` | any with `use` |
 | `request.input` | `request`, `audio` (base64), `last` | `{}` | the request's app |
 | `request.stop` | `request` | `{}` | the request's app |
 | `conversation.open` | `instruction` (optional) | `conversation` (id) | any with `use` |
-| `conversation.turn` | `conversation`, `input`, `options`, `bounds`, `priority` | like `request.start` | the conversation's app |
+| `conversation.turn` | `conversation`, `input`, `options`, `bounds`, `priority`, `tools` | like `request.start` | the conversation's app |
 | `conversation.close` | `conversation` | `{}` | the conversation's app |
+| `tools.list` | | `providers`: `id`, `name`, `description`, `tools` (`name`, `title`, `changes`) | any |
+| `tool.answer` | `request`, `call`, `allow` | `{}` | the request's app |
 
 `hello` is where an app learns what the running system offers: the capabilities with their
 input and output kinds, every language with how well it is served (FR-016), the voices (and
@@ -301,6 +303,33 @@ The one exception is the usage list, `$XDG_STATE_HOME/glassine/assistant-usage.j
 request, which app, when (`started`), which capability, and for how long the engine computed
 (`compute_ms`). It keeps the last 1000 entries. A private request leaves no entry. Settings
 reads it with `usage.list` and clears it with `usage.clear` (all, or one `app`).
+
+## Tools
+
+An `answer` (alone or as a turn) may use tools that other parts of the system offer: the calendar,
+the settings (spec 003; how a part offers them: `docs/tools.md`). The app names the **providers**
+in `tools`, by the ids of `tools.list`; without it the request has none. They count for this one
+request, so an app can switch them from turn to turn. The app needs the permission `tools`
+besides `use`; the person gives it in Settings, and the system's own Assistant has it.
+
+The model decides whether to call one. The service checks the call, runs the provider's program and
+gives the model the result; the app sees it in `tool` events with the same `call`:
+
+| `state` | Meaning |
+|---|---|
+| `running` | the provider is at work |
+| `ask` | the tool changes something: show `summary` to the person and answer with `tool.answer` |
+| `done` | it was done (`summary` for a change) |
+| `failed` | it did not work or did not fit; nothing was changed; `summary` says why |
+| `refused` | the person said no, or didn't answer within 10 minutes |
+
+`summary` is the provider's own text, not the model's, and what is then done is what it says.
+**An app shows it as it is and answers only by what the person did.** It also shows `done`, `failed`
+and `refused`: what a small model then writes about it is sometimes wrong. A request makes at most 4
+calls, and none after one that failed or was refused; then the model answers in words. Its text can come before, between and after the calls.
+`request.stop` ends a call too; a change that is already being made may still be made. `speak: true`
+together with tools is `unsupported`: use `speak` on the finished answer. A request in the
+background can use tools too, but nobody may be there to answer an `ask`.
 
 ## Errors
 

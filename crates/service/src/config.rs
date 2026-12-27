@@ -36,6 +36,10 @@ pub struct Config {
     /// asks for the first time; draws the person's prompt (FR-003)
     pub ask_command: Option<Vec<String>>,
     pub system_apps_file: PathBuf,
+    /// where the tools of the system are declared (docs/tools.md)
+    pub tools_dir: PathBuf,
+    /// time allowed for one run of a provider's program
+    pub tool_timeout: Duration,
     pub permissions_file: PathBuf,
     pub usage_file: PathBuf,
     /// release the idle engine at once below this MemAvailable (FR-021)
@@ -90,6 +94,8 @@ impl Default for Config {
             service_idle: Duration::from_secs(60),
             ask_command: None,
             system_apps_file: "/usr/share/glassine/assistant/system-apps".into(),
+            tools_dir: "/usr/share/glassine/tools".into(),
+            tool_timeout: Duration::from_secs(15),
             permissions_file: xdg("XDG_CONFIG_HOME", ".config").join("glassine/assistant-apps.json"),
             usage_file: xdg("XDG_STATE_HOME", ".local/state").join("glassine/assistant-usage.json"),
             low_memory: 256 << 20,
@@ -167,6 +173,8 @@ impl Config {
                 "service_idle_seconds" => c.service_idle = secs(v).ok_or_else(bad)?,
                 "ask_command" => c.ask_command = if v.is_null() { None } else { Some(strings(v).ok_or_else(bad)?) },
                 "system_apps_file" => c.system_apps_file = v.as_str().ok_or_else(bad)?.into(),
+                "tools_dir" => c.tools_dir = v.as_str().ok_or_else(bad)?.into(),
+                "tool_timeout_seconds" => c.tool_timeout = secs(v).ok_or_else(bad)?,
                 "permissions_file" => c.permissions_file = v.as_str().ok_or_else(bad)?.into(),
                 "usage_file" => c.usage_file = v.as_str().ok_or_else(bad)?.into(),
                 "low_memory_mb" => c.low_memory = v.as_u64().ok_or_else(bad)? << 20,

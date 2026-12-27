@@ -21,6 +21,7 @@ use crate::scene::{build_follow, build_setup, damage, max_scroll, Action, Compos
 use crate::service::{Cmd, Msg, Question, Voiced, HEARD_NOTHING};
 use crate::settings::Settings;
 use crate::store::{self, Head, Store};
+use crate::tools::{self, CallState, Provider, ToolsView};
 use glassine_assistant_client::{Canceller, Request};
 use glassine_ui::{voice, Voice};
 use smithay_client_toolkit::reexports::calloop::{
@@ -223,6 +224,15 @@ pub struct App {
     panel_row: Option<(String, Mode)>,
     panel_confirm_all: bool,
 
+    // the tools of the system
+    providers: Vec<Provider>,
+    /// the ids of those that are on in this conversation
+    tools_on: Vec<String>,
+    tools_open: bool,
+    /// the answer that is running is read aloud when it is over (with tools it can't be spoken as
+    /// it is written)
+    read_after: bool,
+
     // the other ways to ask
     settings: Settings,
     job: Job,
@@ -399,7 +409,8 @@ impl App {
         let images = std::mem::take(&mut self.images);
         self.chat.ask_with(&text, images.iter().map(|p| p.thumb.clone()).collect());
         self.last_images = images.clone();
-        let _ = self.cmd.send(Cmd::Ask(Question { text, images, aloud: self.settings.aloud }));
+        let tools = self.tools_used();
+        let _ = self.cmd.send(Cmd::Ask(Question { text, images, aloud: self.settings.aloud, tools }));
         self.job = Job::Answer;
         self.input.clear();
         self.follow = true;
@@ -451,12 +462,14 @@ impl App {
                 let images = std::mem::take(&mut self.images);
                 self.chat.ask_spoken(&prefix, images.iter().map(|p| p.thumb.clone()).collect());
                 self.last_images = images.clone();
+                let tools = self.tools_used();
                 let _ = self.cmd.send(Cmd::Voice(Voiced {
                     rate: r.rate,
                     pcm: r.pcm(),
                     prefix,
                     images,
                     aloud: self.settings.aloud,
+                    tools,
                 }));
                 self.job = Job::Transcribe;
                 self.input.clear();
@@ -555,6 +568,51 @@ impl App {
         self.redraw();
     }
 
+    // ---- the tools of the system (spec 003) ----
+
+    /// The providers the next question may use; says too whether its answer is read afterwards.
+    fn tools_used(&mut self) -> Vec<String> {
+        self.tools_open = false;
+        let t: Vec<String> =
+            self.providers.iter().map(|p| &p.id).filter(|id| self.tools_on.contains(id)).cloned().collect();
+        self.read_after = self.settings.aloud && !t.is_empty();
+        t
+    }
+
+    fn look_for_tools(&self) {
+        let tx = self.msg_tx.clone();
+        tools::look(move |p| {
+            let _ = tx.send(Msg::Providers(p));
+        });
+    }
+
+    /// The switch of provider `i`: for this conversation, and what the next new one starts with.
+    fn provider_toggle(&mut self, i: usize) {
+        let Some(id) = self.providers.get(i).map(|p| p.id.clone()) else { return };
+        if self.tools_on.contains(&id) {
+            self.tools_on.retain(|t| *t != id);
+        } else {
+            self.tools_on.push(id);
+        }
+        self.settings.tools = self.tools_on.clone();
+        self.settings.save();
+        if let (Some(h), Some(st), false) = (&mut self.head, &self.store, self.dropped) {
+            h.tools = self.tools_on.clone();
+            if st.save(h, &self.chat).is_err() {
+                self.notice = Some("This conversation could not be saved on the device.".into());
+            }
+        }
+        self.redraw();
+    }
+
+    /// The person's answer to what a tool asks.
+    fn answer_tool(&mut self, allow: bool) {
+        let call = self.chat.asking().map(str::to_string);
+        if let (Some(call), Some(r), Some(c)) = (call, &self.request, &mut self.canceller) {
+            let _ = c.tool_answer(&r.id, &call, allow);
+        }
+    }
+
     // ---- conversations ----
 
     /// Leaves the open conversation; an answer that is running is stopped first.
@@ -572,6 +630,8 @@ impl App {
     fn arrive(&mut self, n: Next) {
         self.silence();
         self.head = None;
+        self.tools_open = false;
+        self.tools_on = self.settings.tools.clone();
         let deleted = std::mem::take(&mut self.dropped);
         self.scroll = 0.0;
         self.follow = true;
@@ -591,6 +651,7 @@ impl App {
             Some((head, chat)) => {
                 let _ = self.cmd.send(Cmd::Open(store::history(&chat)));
                 self.chat = chat;
+                self.tools_on = head.tools.clone();
                 self.head = Some(head);
             }
             None => {
@@ -625,9 +686,10 @@ impl App {
         let mut head = self.head.clone().unwrap_or_else(|| Head {
             id: st.new_id(),
             title: store::title_of(&self.chat),
-            updated: 0,
+            ..Head::default()
         });
         head.updated = store::now();
+        head.tools = self.tools_on.clone();
         match st.save(&head, &self.chat) {
             Ok(()) => {
                 self.rows.retain(|r| r.id != head.id);
@@ -895,6 +957,16 @@ impl App {
                 self.settings.save();
                 self.redraw();
             }
+            Some(Action::Tools) => {
+                self.tools_open = !self.tools_open;
+                if self.tools_open {
+                    self.look_for_tools(); // one may have been installed meanwhile
+                }
+                self.redraw();
+            }
+            Some(Action::Provider(i)) => self.provider_toggle(i),
+            Some(Action::Allow) => self.answer_tool(true),
+            Some(Action::Refuse) => self.answer_tool(false),
             Some(Action::PenUse) => self.pen_use(),
             Some(Action::PenClear) => self.pen_discard(),
             Some(Action::Candidate(i)) => self.pen_pick(i),
@@ -946,6 +1018,7 @@ impl App {
             Job::Transcribe => Ask::Voice,
             Job::Speak(_) => Ask::Speak,
             _ if !self.last_images.is_empty() => Ask::Image,
+            _ if !self.tools_on.is_empty() => Ask::Tools,
             _ => Ask::Text,
         }
     }
@@ -967,6 +1040,11 @@ impl App {
                 }
             }
             Msg::Text(t) => self.chat.push_text(&t),
+            Msg::Tool(c) => {
+                self.follow |= c.state == CallState::Ask;
+                self.chat.tool(c)
+            }
+            Msg::Providers(p) => self.providers = p,
             Msg::Transcript(t) => {
                 self.chat.transcribed(&t);
                 self.job = Job::Answer;
@@ -984,7 +1062,12 @@ impl App {
                     Some(p) => p.finish(),
                     None => self.chat.set_speaking(None),
                 }
+                let read = std::mem::take(&mut self.read_after) && self.job == Job::Answer && reason == "finished";
+                let read = read && self.next.is_none();
                 self.over();
+                if read {
+                    self.read_aloud(self.chat.turns.len().saturating_sub(1));
+                }
             }
             Msg::Failed { code, permission } => {
                 let words = if code.as_deref() == Some(HEARD_NOTHING) {
@@ -1242,6 +1325,14 @@ impl App {
             listening: self.recorder.is_some(),
             notice: self.notice.clone(),
             aloud: self.settings.aloud,
+            tools: Some(ToolsView {
+                rows: self
+                    .providers
+                    .iter()
+                    .map(|p| (p.name.clone(), p.description.clone(), self.tools_on.contains(&p.id)))
+                    .collect(),
+                open: self.tools_open,
+            }),
         }
     }
 
@@ -1756,6 +1847,7 @@ pub fn run(cmd: Sender<Cmd>, rx: channel::Channel<Msg>, msg_tx: channel::Sender<
     let mcr = cairo::Context::new(&cairo::ImageSurface::create(cairo::Format::Rgb24, 1, 1).map_err(|e| e.to_string())?)
         .map_err(|e| e.to_string())?;
     let pool = SlotPool::new(1 << 20, &shm).map_err(|e| e.to_string())?;
+    let settings = Settings::load();
     let mut app = App {
         registry_state: RegistryState::new(&globals),
         seat_state: SeatState::new(&globals, &qh),
@@ -1812,7 +1904,11 @@ pub fn run(cmd: Sender<Cmd>, rx: channel::Channel<Msg>, msg_tx: channel::Sender<
         panel_fit: 1,
         panel_row: None,
         panel_confirm_all: false,
-        settings: Settings::load(),
+        providers: Vec::new(),
+        tools_on: settings.tools.clone(),
+        tools_open: false,
+        read_after: false,
+        settings,
         job: Job::Idle,
         images: Vec::new(),
         last_images: Vec::new(),
@@ -1841,6 +1937,7 @@ pub fn run(cmd: Sender<Cmd>, rx: channel::Channel<Msg>, msg_tx: channel::Sender<
     model::watch(move |m| {
         let _ = tx.send(m);
     });
+    app.look_for_tools();
     while !app.exit {
         event_loop.dispatch(None, &mut app).map_err(|e| e.to_string())?;
     }

@@ -15,6 +15,7 @@ mod memory;
 mod model;
 mod scheduling;
 mod schema;
+mod tools;
 
 use glassine_assistant_client::{b64, Options};
 use serde_json::{json, Value};

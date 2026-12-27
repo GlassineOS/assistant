@@ -52,7 +52,7 @@ fn a_sandboxed_app_gets_every_capability() {
     assert_eq!(h["version"], 1);
     assert_eq!(h["app"], "org.example.Boxed");
     assert_eq!(h["sandboxed"], true);
-    assert_eq!(h["permissions"], json!({"use": "allowed", "background": "unasked"}));
+    assert_eq!(h["permissions"], json!({"use": "allowed", "background": "unasked", "tools": "unasked"}));
     assert_eq!(h["capabilities"].as_array().unwrap().len(), 5);
     assert!(h["languages"].as_array().unwrap().iter().any(|l| l["code"] == "de"));
     assert!(h["voices"].as_array().unwrap().iter().any(|v| v["fast"] == true));
@@ -114,7 +114,7 @@ fn a_claimed_name_gives_no_access_to_another_apps_requests() {
     assert_eq!(r["error"]["code"], "not-yours");
     assert_eq!(
         raw.call(3, "permission.get", json!({"app": a}))["result"],
-        json!({"use": "allowed", "background": "unasked"})
+        json!({"use": "allowed", "background": "unasked", "tools": "unasked"})
     );
 
     // not stop, not input, not continue, not close A's conversation; an unknown id looks the same
@@ -233,7 +233,10 @@ fn every_refusal_is_distinct_for_every_capability() {
 fn system_apps_may_use_without_being_asked() {
     let env = Setup::new().system_app("org.glassine.Keyboard").start();
     let mut c = env.client("org.glassine.Keyboard");
-    assert_eq!(c.hello().unwrap()["permissions"], json!({"use": "allowed", "background": "unasked"}));
+    assert_eq!(
+        c.hello().unwrap()["permissions"],
+        json!({"use": "allowed", "background": "unasked", "tools": "unasked"})
+    );
     assert_eq!(c.answer("hi", &Options::default()).unwrap().reason, "finished");
     env.set_background("org.glassine.Keyboard", true);
     let e = denied(c.start("answer", json!({"text": "hi"}), &Options::default()).unwrap_err());

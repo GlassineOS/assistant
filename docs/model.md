@@ -436,6 +436,30 @@ nearest value. Alone, that rounding takes plain Q4_0 from 0.108 / 0.210 to 0.075
 
 **Decision:** J replaces H, with the engine fix.
 
+## 19. Tools (2026-12-27)
+
+- The engine offers the model tools in its own format and holds it to the declared names and
+  arguments with a grammar (`docs/engine.md`). Tested on the PC with run J, the shipped sampling and ten tools
+  (calendar, light, text size, Wi-Fi, status), 32 requests in German and English each, a made-up result
+  given back.
+- **Right tool for 35 of 38 requests that needed one** (German 17 of 19, English 18). The three
+  misses picked a neighbour: "Schalte das WLAN ein" → off, "Mach das Licht aus" → darker.
+- **A call nobody asked for in 5 of 26 ordinary messages**, one a harmless look into the calendar; the
+  others wanted to change something ("My friend switched off his Wi-Fi yesterday" → on).
+  So nothing changes without the person's yes, and the question is the provider's own words.
+- **The model changes words and times** ("halb zehn" → 12:30, "morgen" → "tomorrow"): providers read
+  times from what the person said.
+- **The whole chain on the PC** (service, engine, the calendar's and the settings' real programs, made-up
+  data): 24 of 26 requests did the right thing; both misses were "turn the light off", which had no
+  tool of its own (with one: 12 of 12 light requests). Of 6 messages that needed no tool or had none, 4 led to a call; none changed
+  anything without a yes.
+- **After a failure or a no the model gets no further call:** it otherwise tried the next tool, even
+  the opposite one. It is told to say that nothing was done, and did in 11 of 12 answers; once it said
+  the Wi-Fi was off when it wasn't. The app's own line under the question is what counts.
+- Tools answer in English; with the person's language named behind the result, German answers no
+  longer mix the two.
+- The tools add about 500 tokens in front, read once and kept.
+
 ## Open
 
 - **Next for the training data:** a clean image set (charts and documents we render

@@ -1,0 +1,166 @@
+{
+  "title": "tools: which there are, an answer that uses one, and the question to the person",
+  "lines": [
+    {
+      "from": "app",
+      "line": {
+        "id": 1,
+        "method": "tools.list",
+        "params": {}
+      }
+    },
+    {
+      "from": "service",
+      "line": {
+        "id": 1,
+        "result": {
+          "providers": [
+            {
+              "id": "org.glassine.Calendar",
+              "name": "Calendar",
+              "description": "See and add events and to-dos.",
+              "tools": [
+                {
+                  "name": "list_events",
+                  "title": "See what's on",
+                  "changes": false
+                },
+                {
+                  "name": "add_event",
+                  "title": "Add an event",
+                  "changes": true
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "from": "app",
+      "line": {
+        "id": 2,
+        "method": "request.start",
+        "params": {
+          "capability": "answer",
+          "input": {
+            "text": "Add a dentist appointment tomorrow at 3 pm."
+          },
+          "tools": [
+            "org.glassine.Calendar"
+          ]
+        }
+      }
+    },
+    {
+      "from": "service",
+      "line": {
+        "id": 2,
+        "result": {
+          "request": "r5",
+          "priority": "foreground"
+        }
+      }
+    },
+    {
+      "from": "service",
+      "line": {
+        "event": "state",
+        "request": "r5",
+        "state": "running"
+      }
+    },
+    {
+      "from": "service",
+      "line": {
+        "event": "tool",
+        "request": "r5",
+        "call": "t1",
+        "provider": "org.glassine.Calendar",
+        "name": "Calendar",
+        "tool": "add_event",
+        "title": "Add an event",
+        "state": "running"
+      }
+    },
+    {
+      "from": "service",
+      "line": {
+        "event": "tool",
+        "request": "r5",
+        "call": "t1",
+        "provider": "org.glassine.Calendar",
+        "name": "Calendar",
+        "tool": "add_event",
+        "title": "Add an event",
+        "state": "ask",
+        "summary": "Add “Dentist” on Tue 29 Dec 2026, 15:00–16:00?"
+      }
+    },
+    {
+      "from": "app",
+      "line": {
+        "id": 3,
+        "method": "tool.answer",
+        "params": {
+          "request": "r5",
+          "call": "t1",
+          "allow": true
+        }
+      }
+    },
+    {
+      "from": "service",
+      "line": {
+        "id": 3,
+        "result": {}
+      }
+    },
+    {
+      "from": "service",
+      "line": {
+        "event": "tool",
+        "request": "r5",
+        "call": "t1",
+        "provider": "org.glassine.Calendar",
+        "name": "Calendar",
+        "tool": "add_event",
+        "title": "Add an event",
+        "state": "running"
+      }
+    },
+    {
+      "from": "service",
+      "line": {
+        "event": "tool",
+        "request": "r5",
+        "call": "t1",
+        "provider": "org.glassine.Calendar",
+        "name": "Calendar",
+        "tool": "add_event",
+        "title": "Add an event",
+        "state": "done",
+        "summary": "Add “Dentist” on Tue 29 Dec 2026, 15:00–16:00?"
+      }
+    },
+    {
+      "from": "service",
+      "line": {
+        "event": "piece",
+        "request": "r5",
+        "index": 0,
+        "kind": "text",
+        "text": "The dentist appointment is in your calendar for tomorrow at 3 pm."
+      }
+    },
+    {
+      "from": "service",
+      "line": {
+        "event": "end",
+        "request": "r5",
+        "reason": "finished",
+        "compute_ms": 8200
+      }
+    }
+  ]
+}

@@ -3,6 +3,7 @@
 //! words for everything that can go wrong (spec 002 FR-004, FR-010).
 
 use crate::media::Thumb;
+use crate::tools::{Call, CallState};
 
 /// What the service is doing for the question that is running.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -24,6 +25,8 @@ pub struct Turn {
     pub images: Vec<Thumb>,
     /// the question was spoken (its answer is read aloud when the person wants that)
     pub spoken: bool,
+    /// the tools the model used for the answer (spec 003)
+    pub calls: Vec<Call>,
     /// everything the service sent so far
     pub answer: String,
     /// how many bytes of `answer` are shown: whole words only, until the answer is over
@@ -33,6 +36,15 @@ pub struct Turn {
     pub note: Option<String>,
     /// the plain words of a failure, shown instead of an empty answer
     pub error: Option<String>,
+}
+
+impl Turn {
+    /// No call goes on when the answer is over.
+    fn end_calls(&mut self) {
+        for c in self.calls.iter_mut().filter(|c| matches!(c.state, CallState::Running | CallState::Ask)) {
+            c.state = CallState::Stopped;
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -103,6 +115,21 @@ impl Chat {
         }
     }
 
+    /// A tool call of the running answer began or went on.
+    pub fn tool(&mut self, c: Call) {
+        let Some(t) = self.last().filter(|t| !t.finished) else { return };
+        match t.calls.iter_mut().find(|o| o.id == c.id) {
+            Some(o) => *o = c,
+            None => t.calls.push(c),
+        }
+    }
+
+    /// The call the person is asked about now.
+    pub fn asking(&self) -> Option<&str> {
+        let t = self.turns.last().filter(|t| !t.finished)?;
+        t.calls.iter().find(|c| c.state == CallState::Ask).map(|c| c.id.as_str())
+    }
+
     /// More answer text. Only whole words are shown (the part up to the last white space), so
     /// the answer grows word by word and a line changes once per word, never per letter.
     pub fn push_text(&mut self, text: &str) {
@@ -117,6 +144,7 @@ impl Chat {
         let Some(t) = self.last() else { return };
         t.shown = t.answer.len();
         t.finished = true;
+        t.end_calls();
         t.note = match reason {
             "stopped" => Some("Stopped.".into()),
             "length" => Some("The answer was cut short.".into()),
@@ -134,6 +162,7 @@ impl Chat {
         if let Some(t) = self.last() {
             t.shown = t.answer.len();
             t.finished = true;
+            t.end_calls();
             t.error = Some(message.to_string());
         }
         self.phase = None;
@@ -171,6 +200,8 @@ pub enum Ask {
     Image,
     Voice,
     Speak,
+    /// with tools
+    Tools,
 }
 
 /// [`plain`], for what the request was about: an `unsupported` or `too-large` refusal says
@@ -182,6 +213,9 @@ pub fn plain_for(ask: Ask, code: Option<&str>, permission: Option<&str>) -> &'st
             "The installed model can't understand speech. Type or write your question."
         }
         (Ask::Speak, Some("unsupported")) => "The installed model has no voice to read aloud.",
+        (Ask::Tools, Some("unsupported")) => {
+            "The installed model can't use tools. Switch them off for this conversation."
+        }
         (Ask::Image, Some("too-large")) => "That image is too large to send. Choose a smaller one.",
         (Ask::Voice, Some("too-large")) => "That recording is too long. Hold the button for a shorter question.",
         (Ask::Speak, Some("too-large")) => "That answer is too long to read aloud at once.",
@@ -199,6 +233,9 @@ pub fn plain(code: Option<&str>, permission: Option<&str>) -> &'static str {
         (None, _) => "The assistant could not be started. Try again in a moment.",
         (Some("permission-needed"), Some("background")) => {
             "The assistant works for this app only while it is in front. Open the app and try again."
+        }
+        (Some("permission-needed" | "not-allowed"), Some("tools")) => {
+            "This app may not use the system's tools. Switch them off for this conversation, or allow it in Settings."
         }
         (Some("permission-needed"), _) => "Allow this app to use the assistant in Settings, then try again.",
         (Some("not-allowed"), Some("background")) => {

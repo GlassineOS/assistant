@@ -7,6 +7,7 @@
 use crate::chat::{Chat, Phase};
 use crate::media::Thumb;
 use crate::model::{failure_words, size_words, ModelState};
+use crate::tools::{CallState, ToolsView};
 use std::sync::Arc;
 
 pub const PAD: f64 = 16.0;
@@ -164,6 +165,13 @@ pub enum Action {
     KeepHistory,
     DeleteAll,
     DeleteAllYes,
+    /// the sheet with the tool providers is shown or hidden
+    Tools,
+    /// provider `i` on or off in this conversation
+    Provider(usize),
+    /// yes, or no, to what a tool asks
+    Allow,
+    Refuse,
     /// the list a page up or down
     Newer,
     Older,
@@ -207,11 +215,13 @@ pub struct Compose {
     pub notice: Option<String>,
     /// the setting: read every answer aloud
     pub aloud: bool,
+    /// the tool providers of the system, when there are any
+    pub tools: Option<ToolsView>,
 }
 
 /// Nothing composed (tests, and the start).
 pub static NO_COMPOSE: Compose =
-    Compose { images: Vec::new(), pen: None, listening: false, notice: None, aloud: false };
+    Compose { images: Vec::new(), pen: None, listening: false, notice: None, aloud: false, tools: None };
 
 /// What the layout needs from the drawing library: widths and line heights of text.
 pub trait Measure {
@@ -565,9 +575,44 @@ pub fn build(m: &mut dyn Measure, v: &View) -> Scene {
         }
         y += qh + GAP;
 
+        // the tools it used: a line each; a question of one is a card with the answer to give
+        for call in &t.calls {
+            for l in wrap(b.m, FontKind::Small, &call.line(), cw) {
+                b.text_item(true, PAD, y + sy, &l, FontKind::Small, Colour::Sub, false);
+                y += small * 1.25;
+            }
+            if call.state == CallState::Ask {
+                let l = wrap(b.m, FontKind::Body, &call.text, cw - 2.0 * CARD_PAD);
+                let ch = l.len() as f64 * lh + 2.0 * CARD_PAD + 6.0 + TAP;
+                b.boxed(true, Rect::new(PAD, y + sy + 4.0, cw, ch), BoxKind::Card);
+                for (k, s) in l.iter().enumerate() {
+                    let ly = y + sy + CARD_PAD + 2.0 + k as f64 * lh;
+                    b.text_item(true, PAD + CARD_PAD, ly, s, FontKind::Body, Colour::Ink, false);
+                }
+                let by = y + sy + 4.0 + ch - CARD_PAD - TAP;
+                let mut bx = PAD + CARD_PAD;
+                for (label, a) in [("Allow", Action::Allow), ("Don't", Action::Refuse)] {
+                    let r = Rect::new(bx, by, button_w(b.m, label).max(110.0), TAP);
+                    let yes = a == Action::Allow;
+                    b.boxed(true, r, if yes { BoxKind::Primary } else { BoxKind::Button });
+                    let bh = b.m.line_height(FontKind::Button);
+                    let col = if yes { Colour::OnPrimary } else { Colour::Ink };
+                    b.text_item(true, r.x + r.w / 2.0, r.y + (TAP - bh) / 2.0, label, FontKind::Button, col, true);
+                    if let Some(vis) = r.intersection(&viewport) {
+                        hits.push((vis, a));
+                    }
+                    bx = r.right() + GAP;
+                }
+                y += ch + 8.0;
+            }
+            y += 6.0;
+        }
+
         let shown = &t.answer[..t.shown.min(t.answer.len())];
         let running = i == last && v.chat.busy();
-        if shown.trim().is_empty() && running {
+        if running && v.chat.asking().is_some() {
+            // it waits for the person, not the person for it
+        } else if shown.trim().is_empty() && running {
             let s = match v.chat.phase {
                 Some(Phase::Loading) => "Loading the model…",
                 Some(Phase::Transcribing) => "Transcribing…",
@@ -677,7 +722,17 @@ pub fn build(m: &mut dyn Measure, v: &View) -> Scene {
         if c.aloud { Colour::OnPrimary } else { Colour::Ink },
     );
     hits.push((aloud_r, Action::Aloud));
-    if title_x + b.m.width(FontKind::Title, "Assistant") + 8.0 <= aloud_r.x {
+    let system = c.tools.as_ref().filter(|t| !t.rows.is_empty());
+    let mut left = aloud_r.x;
+    if let Some(t) = system {
+        let tw = button_w(b.m, "Tools");
+        let r = Rect::new(aloud_r.x - GAP - tw, new_r.y, tw, TAP);
+        let (kind, col) = if t.any() { (BoxKind::Primary, Colour::OnPrimary) } else { (BoxKind::Button, Colour::Ink) };
+        button(&mut b, r, "Tools", kind, col);
+        hits.push((r, Action::Tools));
+        left = r.x;
+    }
+    if title_x + b.m.width(FontKind::Title, "Assistant") + 8.0 <= left {
         b.text_item(false, title_x, (BAR_H - th) / 2.0, "Assistant", FontKind::Title, Colour::Ink, false);
     }
     b.push(false, Shape::Bar(Rect::new(0.0, BAR_H - 1.0, w, 1.0), Colour::Sub), Rect::new(0.0, BAR_H - 1.0, w, 1.0));
@@ -872,6 +927,12 @@ pub fn build(m: &mut dyn Measure, v: &View) -> Scene {
             if *on { Colour::OnPrimary } else { Colour::Ink },
         );
         hits.push((r, *a));
+    }
+
+    if let Some(t) = system.filter(|t| t.open) {
+        let mut over = crate::tools::sheet(&mut b, t, w, h);
+        over.append(&mut hits);
+        hits = over;
     }
 
     Scene { items: b.items, hits, viewport, content_h, window, pad: pad_rect, field: field_lines }

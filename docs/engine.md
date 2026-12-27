@@ -106,6 +106,8 @@ and its own limit on to apps (FR-010); nothing in them may name the model or the
   longer text aloud (FR-012).
 - `max_parallel`: how many requests the engine can hold begun at once (below). 1 or more.
 - `max_step_ms`: see Time.
+- `tools` (optional): `true` when the engine takes tools with `begin`; without it the front answers a
+  request that names some with `unsupported`.
 - `memory_bytes` (optional): the memory the loaded model needs. The model manifest's
   `memory_bytes` is what the front goes by (FR-022); this is the fallback when the manifest has none.
 
@@ -235,8 +237,14 @@ there: an encoder file that is missing is a capability that is left out of `hell
   common words and the letters only that language writes, and send it in one message with the text. Without that the model often answers in
   English. English and unclear texts get the instruction as a system message without a name, and
   so do requests that carry `bounds.languages`.
-- **No tool calls.** The token that opens one is never sampled: nobody here offers tools, and small
-  quantizations otherwise wrap a rewrite or summary in a call.
+- **Tool calls only where tools are offered** (`begin`, `tools`). Everywhere else the token that opens
+  one is never sampled: small quantizations otherwise wrap a rewrite or summary in a call. With
+  tools, the text up to that token follows `sampling`; behind it a grammar made from the
+  declarations takes over, always the likeliest token, so a call names a tool that was offered,
+  with its own arguments and values of their type. The model's own format is used: the tools as
+  JSON lines in the system message, the result as a message of the role `tool`. The control
+  tokens of that format are taken apart in a result, so text from a calendar can't open a call or
+  a message of its own. The list of tools is read once like every instruction (above).
 - **`fix` and `translate` run without the phrase penalty** (`dry_*`): their answer has to repeat what
   the text repeats.
 - **Streamed `transcribe`** collects the audio and transcribes it when `last` arrives: there
@@ -327,6 +335,15 @@ Register a request. Fields:
 - `conversation` (answer only): the front's id of a conversation. The engine keeps what it
   needs from the earlier turns (FR-017) and uses it in this turn.
 - `instruction`: the conversation's standing instruction, with every turn of it.
+- `tools` (answer only, optional): what the model may call: `name`, `description`, `parameters`
+  (the subset of JSON Schema of `docs/tools.md`). Not together with `options.speak`. `call: false`
+  keeps them in the prompt but lets the model only write.
+
+**A tool call ends the request**: the last step has the piece `{"kind": "tool_call", "name",
+"arguments"}`, `state` `done` and the reason `tool`. The front runs the tool and goes on with a
+new `begin` in the same conversation, with the same `tools` and the input `{"tool_result": {"name",
+"text"}}`; the engine answers from there or calls again. The front always gives a request with
+tools a conversation, one of its own when the app opened none.
 
 `begin` does not compute: no tokens, no encoding. The engine holds the request and does the
 work in `step`s. It may hold at most `max_parallel` requests at a time; the front does not
@@ -351,7 +368,7 @@ Do **one step** of the request's work (at most `max_step_ms`) and say what it ma
   - `input`: nothing to do until more streamed audio arrives (`input`); the front does not step
     the request again until an `input` message for it has been answered.
   - `done`: the request is complete and the engine has let go of it. `reason` is `finished`,
-    `length` (the engine stopped at a bound) or `refused` (the model declined to answer).
+    `length` (the engine stopped at a bound), `refused` (the model declined to answer) or `tool` (above).
 
 The front forwards the pieces to the app as they come and makes the order between requests.
 

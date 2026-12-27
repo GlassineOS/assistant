@@ -5,6 +5,7 @@
 
 use crate::chat::{Chat, Turn};
 use crate::media::{Thumb, THUMB_PX};
+use crate::tools::Call;
 use glassine_assistant_client::b64;
 use serde_json::{json, Value};
 use std::io::Write;
@@ -22,6 +23,8 @@ pub struct Head {
     pub title: String,
     /// unix seconds of the last answer
     pub updated: i64,
+    /// the tool providers that are on in it
+    pub tools: Vec<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -55,12 +58,18 @@ fn valid(id: &str) -> bool {
     !id.is_empty() && id.len() <= 24 && id.bytes().all(|b| b.is_ascii_digit())
 }
 
+/// The strings of a JSON list.
+pub fn strings(v: &Value) -> Vec<String> {
+    v.as_array().into_iter().flatten().filter_map(|s| s.as_str().map(str::to_string)).collect()
+}
+
 fn turn_json(t: &Turn) -> Value {
     json!({
         "question": t.question,
         "answer": t.answer,
         "note": t.note,
         "spoken": t.spoken,
+        "tools": t.calls.iter().map(Call::json).collect::<Vec<_>>(),
         "images": t.images.iter().map(|i| json!({"w": i.w, "h": i.h, "grey": b64::encode(&i.grey)})).collect::<Vec<_>>(),
     })
 }
@@ -79,6 +88,7 @@ fn turn_of(v: &Value) -> Turn {
         question: s("question"),
         images: v["images"].as_array().map(|a| a.iter().filter_map(thumb_of).collect()).unwrap_or_default(),
         spoken: v["spoken"].as_bool().unwrap_or(false),
+        calls: v["tools"].as_array().map(|a| a.iter().filter_map(Call::of_json).collect()).unwrap_or_default(),
         shown: answer.len(),
         answer,
         finished: true,
@@ -121,7 +131,8 @@ impl Store {
         let v: Value = serde_json::from_str(&std::fs::read_to_string(self.path(id)).ok()?).ok()?;
         let title = v["title"].as_str()?.to_string();
         v["turns"].as_array()?;
-        Some((Head { id: id.to_string(), title, updated: v["updated"].as_i64().unwrap_or(0) }, v))
+        let tools = strings(&v["tools"]);
+        Some((Head { id: id.to_string(), title, updated: v["updated"].as_i64().unwrap_or(0), tools }, v))
     }
 
     /// Every conversation, the latest first. A file that can't be read is left out.
@@ -149,7 +160,8 @@ impl Store {
     /// replaced as a whole, so a power loss leaves the old or the new one.
     pub fn save(&self, head: &Head, chat: &Chat) -> std::io::Result<()> {
         let turns: Vec<Value> = kept(chat).map(turn_json).collect();
-        let v = json!({"version": 1, "title": head.title, "updated": head.updated, "turns": turns});
+        let v =
+            json!({"version": 1, "title": head.title, "updated": head.updated, "tools": head.tools, "turns": turns});
         std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&self.dir)?;
         let tmp = self.dir.join(format!("{}.tmp", head.id));
         let write = || {
@@ -247,7 +259,7 @@ mod tests {
     }
 
     fn head(id: &str, title: &str, updated: i64) -> Head {
-        Head { id: id.into(), title: title.into(), updated }
+        Head { id: id.into(), title: title.into(), updated, tools: vec!["org.example.T".into()] }
     }
 
     #[test]
