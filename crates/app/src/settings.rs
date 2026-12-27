@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //! The app's own settings, kept in the person's config directory
 //! (`$XDG_CONFIG_HOME/glassine/assistant-app.json`): whether every answer is read aloud (spec 002
-//! FR-005, off by default), whether conversations are kept (FR-007, on by default) and whether
-//! the side panel stands open beside the conversation.
+//! FR-005, off by default), whether conversations are kept (FR-007, on by default), whether
+//! the side panel stands open beside the conversation, and the tools a new conversation starts with
+//! (spec 003 FR-010: the last choice, none at first).
 
 use std::path::PathBuf;
 
@@ -14,11 +15,13 @@ pub struct Settings {
     pub keep: bool,
     /// the side panel is open, where there is room for it beside the conversation
     pub panel: bool,
+    /// the tool providers a new conversation starts with
+    pub tools: Vec<String>,
 }
 
 impl Default for Settings {
     fn default() -> Settings {
-        Settings { aloud: false, keep: true, panel: false }
+        Settings { aloud: false, keep: true, panel: false, tools: Vec::new() }
     }
 }
 
@@ -39,6 +42,7 @@ impl Settings {
                 aloud: v["read_aloud"].as_bool().unwrap_or(false),
                 keep: v["keep_conversations"].as_bool().unwrap_or(true),
                 panel: v["panel"].as_bool().unwrap_or(false),
+                tools: crate::store::strings(&v["tools"]),
             })
             .unwrap_or_default()
     }
@@ -50,7 +54,7 @@ impl Settings {
         }
         let _ = std::fs::write(
             p,
-            serde_json::json!({"read_aloud": self.aloud, "keep_conversations": self.keep, "panel": self.panel})
+            serde_json::json!({"read_aloud": self.aloud, "keep_conversations": self.keep, "panel": self.panel, "tools": self.tools})
                 .to_string(),
         );
     }
@@ -67,7 +71,10 @@ mod tests {
         std::env::set_var("XDG_CONFIG_HOME", &dir);
         assert!(!Settings::load().aloud, "off by default");
         assert!(Settings::load().keep, "on by default");
-        for s in [Settings { aloud: true, keep: false, panel: true }, Settings::default()] {
+        for s in [
+            Settings { aloud: true, keep: false, panel: true, tools: vec!["org.example.T".into()] },
+            Settings::default(),
+        ] {
             s.save();
             assert_eq!(Settings::load(), s);
         }

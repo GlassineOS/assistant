@@ -15,4 +15,5 @@ pub mod mem;
 pub mod perms;
 pub mod proto;
 pub mod server;
+pub mod tools;
 pub mod usage;

@@ -15,7 +15,8 @@
         "id": 1,
         "result": {
           "use": "refused",
-          "background": "unasked"
+          "background": "unasked",
+          "tools": "unasked"
         }
       }
     },

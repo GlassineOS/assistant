@@ -1,17 +1,18 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //! Per app, what the person allows (spec 001 FR-003, FR-004): `use` (requests while the app
-//! is in front) and `background` (requests also while it is not). Each is `allowed`,
+//! is in front), `background` (requests also while it is not) and `tools` (requests may name tools,
+//! spec 003 FR-004). Each is `allowed`,
 //! `refused` or unasked (not in the file). Kept in
 //! `$XDG_CONFIG_HOME/glassine/assistant-apps.json`; only an unsandboxed caller (Settings)
 //! changes it through the service. The system's own apps (a list in a data file, one id per
-//! line) have `use` without being asked.
+//! line, with the word `tools` behind it where that is allowed too) have `use` without being asked.
 
 use serde_json::{json, Map, Value};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-pub const KINDS: [&str; 2] = ["use", "background"];
+pub const KINDS: [&str; 3] = ["use", "background", "tools"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum State {
@@ -65,12 +66,20 @@ impl Perms {
         out
     }
 
-    /// The system's own apps: allowed `use` without being asked.
-    pub fn system_app(&self, app: &str) -> bool {
-        match fs::read_to_string(&self.system_apps) {
-            Ok(t) => t.lines().map(|l| l.split('#').next().unwrap_or("").trim()).any(|l| l == app),
-            Err(_) => false,
-        }
+    /// The system's own apps, each with whether it may use tools too.
+    fn system_list(&self) -> Vec<(String, bool)> {
+        let t = fs::read_to_string(&self.system_apps).unwrap_or_default();
+        t.lines()
+            .filter_map(|l| {
+                let mut w = l.split('#').next().unwrap_or("").split_whitespace();
+                Some((w.next()?.to_string(), w.any(|k| k == "tools")))
+            })
+            .collect()
+    }
+
+    /// What the system's own list allows without asking.
+    fn system_allows(&self, app: &str, kind: &str) -> bool {
+        self.system_list().iter().any(|(a, tools)| a == app && (kind == "use" || (kind == "tools" && *tools)))
     }
 
     /// The person's choice wins over the system list; unasked when neither says.
@@ -80,7 +89,7 @@ impl Perms {
             Some("allowed") => State::Allowed,
             Some("refused") => State::Refused,
             _ => {
-                if kind == "use" && self.system_app(app) {
+                if self.system_allows(app, kind) {
                     State::Allowed
                 } else {
                     State::Unasked
@@ -90,18 +99,15 @@ impl Perms {
     }
 
     pub fn all_states(&self, app: &str) -> Value {
-        json!({"use": self.state(app, "use").as_str(), "background": self.state(app, "background").as_str()})
+        Value::Object(KINDS.iter().map(|k| (k.to_string(), json!(self.state(app, k).as_str()))).collect())
     }
 
     /// Every app the person has made a choice for, and the system's apps.
     pub fn list(&self) -> Value {
         let mut apps: Vec<String> = self.load().keys().cloned().collect();
-        if let Ok(t) = fs::read_to_string(&self.system_apps) {
-            for l in t.lines() {
-                let l = l.split('#').next().unwrap_or("").trim();
-                if !l.is_empty() && !apps.iter().any(|a| a == l) {
-                    apps.push(l.to_string());
-                }
+        for (a, _) in self.system_list() {
+            if !apps.contains(&a) {
+                apps.push(a);
             }
         }
         apps.sort();
@@ -155,11 +161,19 @@ mod tests {
     #[test]
     fn states_and_system_apps() {
         let d = tmp("a");
-        fs::write(d.join("system-apps"), "# the system's own\norg.glassine.Assistant\norg.glassine.Keyboard # kb\n")
-            .unwrap();
+        fs::write(
+            d.join("system-apps"),
+            "# the system's own\norg.glassine.Assistant tools\norg.glassine.Keyboard # kb tools\n",
+        )
+        .unwrap();
         let p = Perms::new(d.join("apps.json"), d.join("system-apps"));
         assert_eq!(p.state("org.example.A", "use"), State::Unasked);
         assert_eq!(p.state("org.glassine.Keyboard", "use"), State::Allowed);
+        // tools only where the list says so
+        assert_eq!(p.state("org.glassine.Assistant", "tools"), State::Allowed);
+        assert_eq!(p.state("org.glassine.Keyboard", "tools"), State::Unasked);
+        p.set("org.glassine.Assistant", "tools", Some("refused")).unwrap();
+        assert_eq!(p.state("org.glassine.Assistant", "tools"), State::Refused);
         // background is never on unless the person turns it on
         assert_eq!(p.state("org.glassine.Keyboard", "background"), State::Unasked);
         p.set("org.example.A", "use", Some("allowed")).unwrap();

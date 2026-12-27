@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+#include "toolcall.hpp"
 #include "engine.hpp"
 
 #include "audio.hpp"
@@ -120,6 +121,12 @@ enum class St { New, Prefill, Generate, Mixed, Speak, Finished };
 
 struct Request {
     std::string id, cap, conv, instruction;
+    json tools = json::array();       // what the model may call (docs/engine.md, Tools)
+    bool may_call = false;            // false: the tools are named, none is called any more
+    bool tool_result = false;         // this turn brings what a tool returned, not the person's words
+    std::string tool_name;
+    std::string call_text;            // the call as the model writes it, from "<tool_call>" on
+    bool call_done = false;
     json options = json::object(), bounds = json::object();
     std::string text;
     std::vector<Blob> images;
@@ -230,7 +237,7 @@ struct EngineImpl {
     mtmd_helper::gen_audio gen_mix;   // the same pipeline on the text context: answers that speak while they are written
     llama_token tok_text_end = LLAMA_TOKEN_NULL;
     std::vector<llama_token> switch_tokens;   // the model's text/speech switching tokens: never in an answer that only writes
-    llama_token tool_token = LLAMA_TOKEN_NULL; // opens a tool call: nobody here offers tools, never in an answer
+    llama_token tool_token = LLAMA_TOKEN_NULL; // opens a tool call: never sampled unless the request offers tools
     playout::Calibration calib;
     common_sampler * tts_smpl = nullptr;
     const llama_vocab * vocab = nullptr;
@@ -312,6 +319,7 @@ struct EngineImpl {
                   {"voices", voices}, {"max_request_bytes", mf.max_request_bytes}, {"max_parallel", mf.max_parallel},
                   {"max_step_ms", mf.max_step_ms}};
         if (mf.memory_bytes) { r["memory_bytes"] = mf.memory_bytes; }
+        if (offers("answer")) { r["tools"] = true; }
         return r;
     }
 
@@ -620,10 +628,10 @@ struct EngineImpl {
                     Slot & sl = slots[r.slot];
                     common_chat_msg a;
                     a.role = "assistant";
-                    a.content = r.reply;
+                    a.content = r.reply + r.call_text;
                     sl.history.push_back(r.user_msg);
                     sl.history.push_back(a);
-                    if (r.mixed) { forget_kv(sl, r.slot); } else { sl.kv_text = r.full_prompt + r.reply; }
+                    if (r.mixed) { forget_kv(sl, r.slot); } else { sl.kv_text = r.full_prompt + r.reply + r.call_text; }
                     keep = true;
                 } else {
                     dropped.push_back(r.conv);
@@ -674,6 +682,20 @@ struct EngineImpl {
         if (in.contains("text") && in["text"].is_string()) { r->text = in["text"]; }
         std::string why;
         auto bad = [&](const std::string & w) { return err_reply(id, "bad-request", w); };
+        if (m.contains("tools") && r->cap == "answer") {
+            if (!m["tools"].is_array()) { return bad("tools"); }
+            for (auto & t : m["tools"]) { if (!toolcall::good_tool(t)) { return bad("tools"); } }
+            r->tools = m["tools"];
+            r->may_call = !r->tools.empty() && m.value("call", true) && tool_token != LLAMA_TOKEN_NULL;
+        }
+        if (in.contains("tool_result") && r->cap == "answer") {
+            const json & t = in["tool_result"];
+            if (!t.is_object() || !t.contains("name") || !t["name"].is_string() || !t.contains("text") || !t["text"].is_string()) { return bad("tool_result"); }
+            r->tool_result = true;
+            r->tool_name = t["name"];
+            r->text = toolcall::plain(t["text"].get<std::string>());
+            if (r->text.empty()) { r->text = "(nothing)"; }
+        }
 
         if (r->cap == "answer" || r->cap == "describe" || r->cap == "transcribe") {
             if (r->cap == "answer" && in.contains("images")) {
@@ -707,6 +729,7 @@ struct EngineImpl {
             if (r->cap == "answer") {
                 r->speak = r->options.value("speak", false);
                 if (r->speak && !mc_speech) { return err_reply(id, "unsupported", "speech output"); }
+                if (r->speak && !r->tools.empty()) { return err_reply(id, "unsupported", "speech and tools together"); }
                 r->mixed = r->speak && gen_mix.valid();
             }
         } else if (r->cap == "transform") {
@@ -759,13 +782,13 @@ struct EngineImpl {
     // written only: the switching tokens are left out (a model that opens a spoken answer on its own
     // writes a few words, then waits for speech that never comes; it would run to the length bound)
     // copies: the answer repeats what the text repeats (a correction, a translation), so no phrase penalty
-    common_params_sampling text_sampling(bool written_only, bool copies = false) const {
+    common_params_sampling text_sampling(bool written_only, bool copies = false, bool calls = false) const {
         const Manifest::Sampling & m = mf.sampling;
         common_params_sampling sp;
         if (written_only) {
             for (llama_token t : switch_tokens) { sp.logit_bias.push_back({t, -INFINITY}); }
         }
-        if (tool_token != LLAMA_TOKEN_NULL) { sp.logit_bias.push_back({tool_token, -INFINITY}); }
+        if (tool_token != LLAMA_TOKEN_NULL && !calls) { sp.logit_bias.push_back({tool_token, -INFINITY}); }
         sp.temp = m.temperature;
         sp.top_k = m.temperature > 0.0f ? m.top_k : 1;
         sp.top_p = m.top_p;
@@ -782,11 +805,26 @@ struct EngineImpl {
         return sp;
     }
 
+    // from "<tool_call>" on: the likeliest token that makes a call of an offered tool, no penalties
+    // (a call repeats the names of its declaration)
+    static common_params_sampling call_sampling(const json & tools) {
+        common_params_sampling sp;
+        sp.temp = 0.0f;
+        sp.top_k = 1;
+        sp.penalty_repeat = 1.0f;
+        sp.dry_multiplier = 0.0f;
+        sp.grammar = {COMMON_GRAMMAR_TYPE_USER, toolcall::grammar(tools)};
+        return sp;
+    }
+
     void build_messages(Request & r) {
         const std::string marker = mtmd_default_marker();
         std::string sys, user;
         if (r.cap == "answer") {
             sys = with_bounds(r.instruction, r);
+            if (!r.tools.empty()) {
+                sys += (sys.empty() ? "" : "\n") + std::string("Use a tool when the user asks for something a tool does. Otherwise just answer.");
+            }
             if (r.mixed) {
                 // the voice and language of a spoken answer come from the system prompt
                 // (without the first sentence the model answers in one mode only, the voice one without the text)
@@ -837,16 +875,34 @@ struct EngineImpl {
         r.msgs.clear();
         if (!sys.empty()) { common_chat_msg s; s.role = "system"; s.content = sys; r.msgs.push_back(s); }
         r.user_msg = common_chat_msg();
-        r.user_msg.role = "user";
+        r.user_msg.role = r.tool_result ? "tool" : "user";
+        if (r.tool_result) { r.user_msg.tool_name = r.tool_name; r.user_msg.tool_call_id = r.tool_name; }
         r.user_msg.content = user;
+        if (r.tool_result) {
+            // providers answer in English: without the language named the answer mixes the two
+            const auto & h = slots[r.slot].history;
+            for (auto it = h.rbegin(); it != h.rend(); ++it) {
+                if (it->role != "user") { continue; }
+                const std::string lang = text_language(it->content);
+                if (!lang.empty()) { r.user_msg.content += "\n\nAnswer in " + language_name(lang) + "."; }
+                break;
+            }
+        }
     }
 
-    std::string format_prompt(const std::vector<common_chat_msg> & msgs) {
+    std::string format_prompt(const std::vector<common_chat_msg> & msgs, const json & tools) {
         common_chat_templates_inputs inputs;
         inputs.use_jinja = true;
         inputs.add_bos = false;
         inputs.enable_thinking = false;  // no hidden reasoning: it only costs time on this hardware
         inputs.messages = msgs;
+        for (const auto & t : tools) {
+            common_chat_tool c;
+            c.name = t["name"].get<std::string>();
+            c.description = t["description"].get<std::string>();
+            c.parameters = t.contains("parameters") ? t["parameters"].dump() : "{}";
+            inputs.tools.push_back(c);
+        }
         inputs.add_generation_prompt = true;
         return common_chat_templates_apply(tmpls.get(), inputs).prompt.str();
     }
@@ -937,7 +993,7 @@ struct EngineImpl {
             if (sys) { msgs.push_back(r->msgs[0]); }
             if (with_history) { for (auto & h : sl.history) { msgs.push_back(h); } }
             msgs.push_back(r->user_msg);
-            return format_prompt(msgs);
+            return format_prompt(msgs, r->tools);
         };
         std::string full = build(true);
         std::string suffix;
@@ -1353,9 +1409,13 @@ struct EngineImpl {
                 common_chat_msg a;
                 a.role = "assistant";
                 a.content = r->reply;
+                if (r->reason == "tool") {
+                    const json c = toolcall::parse(r->call_text, r->tools);
+                    a.tool_calls.push_back({c["name"].get<std::string>(), c["arguments"].dump(), c["name"].get<std::string>()});
+                } else { a.content += r->call_text; }
                 sl.history.push_back(r->user_msg);
                 sl.history.push_back(a);
-                if (r->mixed) { forget_kv(sl, r->slot); } else { sl.kv_text = r->full_prompt + r->reply; }
+                if (r->mixed) { forget_kv(sl, r->slot); } else { sl.kv_text = r->full_prompt + r->reply + r->call_text; }
                 release_slot(*r, true);
             } else {
                 release_slot(*r, false);
@@ -1414,7 +1474,7 @@ struct EngineImpl {
                 else { clear_seq(r->slot); }
                 build_messages(*r);
                 const std::string tf = r->cap == "transform" ? r->options.value("transformation", std::string()) : "";
-                common_params_sampling sp = text_sampling(!r->mixed, tf == "fix" || tf == "translate");
+                common_params_sampling sp = text_sampling(!r->mixed, tf == "fix" || tf == "translate", r->may_call);
                 r->smpl = common_sampler_init(model, sp);
                 r->st = St::Prefill;
                 start_job(r, [this, r]() { prefill(r); });
@@ -1442,9 +1502,20 @@ struct EngineImpl {
                 std::string reason = "finished";
                 while (true) {
                     llama_token t = r->pending;
+                    if (r->call_done) { done = true; reason = "tool"; break; }
                     if (llama_vocab_is_eog(vocab, t)) { done = true; break; }
                     if (r->n_gen >= mf.max_new_tokens || sl.n_past + 1 >= mf.context_tokens) { done = true; reason = "length"; break; }
-                    { std::string added; text_token(*r, t, pieces, added, done, reason); }
+                    if (r->may_call && t == tool_token && r->call_text.empty()) {
+                        common_params_sampling cs = call_sampling(r->tools);
+                        common_sampler * smpl = common_sampler_init(model, cs);
+                        if (!smpl) { return fail(id, r, {"failed", "the call grammar was refused"}); }
+                        common_sampler_free(r->smpl);
+                        r->smpl = smpl;
+                        r->call_text = toolcall::OPEN;
+                    } else if (!r->call_text.empty()) {
+                        r->call_text += common_token_to_piece(vocab, t, true);
+                        r->call_done = r->call_text.find(toolcall::CLOSE) != std::string::npos;
+                    } else { std::string added; text_token(*r, t, pieces, added, done, reason); }
                     if (done) { break; }
                     // the token is in the sequence before the next one is sampled
                     llama_tokens dr;
@@ -1466,7 +1537,9 @@ struct EngineImpl {
                     r->n_gen++;
                     n++;
                     if (r->draft) { r->hist.push_back(t); }
-                    if (dr.empty()) {
+                    if (r->call_done) {
+                        // the call is complete and in the sequence; nothing follows it
+                    } else if (dr.empty()) {
                         r->pending = common_sampler_sample(r->smpl, lctx, -1);
                         common_sampler_accept(r->smpl, r->pending, true);
                     } else {
@@ -1500,6 +1573,12 @@ struct EngineImpl {
                 }
                 r->gen_ms += ms_since(tg);
                 if (!done) { return step_reply(id, pieces, "more"); }
+                if (reason == "tool") {
+                    json call = toolcall::parse(r->call_text, r->tools);
+                    if (call.is_null()) { return fail(id, r, {"failed", "a call that is none"}); }
+                    call["kind"] = "tool_call";
+                    pieces.push_back(std::move(call));
+                }
                 r->reason = reason;
                 if (!r->tagbuf.empty() && reason != "length") {
                     std::string rest = filter_tags(*r, "", true);

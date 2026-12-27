@@ -9,7 +9,7 @@
       "required": ["method"],
       "properties": {
         "id": {"description": "any JSON value; the response carries it back"},
-        "method": {"enum": ["hello", "status", "permission.get", "permission.set", "permission.list", "usage.list", "usage.clear", "model.state", "model.catalog", "model.install", "model.cancel", "model.remove", "request.start", "request.input", "request.stop", "conversation.open", "conversation.turn", "conversation.close"]},
+        "method": {"enum": ["hello", "status", "permission.get", "permission.set", "permission.list", "usage.list", "usage.clear", "model.state", "model.catalog", "model.install", "model.cancel", "model.remove", "request.start", "request.input", "request.stop", "conversation.open", "conversation.turn", "conversation.close", "tools.list", "tool.answer"]},
         "params": {"type": "object"}
       },
       "allOf": [
@@ -21,6 +21,7 @@
         {"if": {"properties": {"method": {"const": "request.input"}}}, "then": {"properties": {"params": {"$ref": "#/$defs/methods/request.input/params"}}, "required": ["params"]}},
         {"if": {"properties": {"method": {"const": "request.stop"}}}, "then": {"properties": {"params": {"$ref": "#/$defs/methods/request.stop/params"}}, "required": ["params"]}},
         {"if": {"properties": {"method": {"const": "conversation.open"}}}, "then": {"properties": {"params": {"$ref": "#/$defs/methods/conversation.open/params"}}}},
+        {"if": {"properties": {"method": {"const": "tool.answer"}}}, "then": {"properties": {"params": {"$ref": "#/$defs/methods/tool.answer/params"}}, "required": ["params"]}},
         {"if": {"properties": {"method": {"const": "conversation.turn"}}}, "then": {"properties": {"params": {"$ref": "#/$defs/methods/conversation.turn/params"}}, "required": ["params"]}},
         {"if": {"properties": {"method": {"const": "conversation.close"}}}, "then": {"properties": {"params": {"$ref": "#/$defs/methods/conversation.close/params"}}, "required": ["params"]}}
       ]
@@ -55,6 +56,7 @@
         {"$ref": "#/$defs/end"},
         {"$ref": "#/$defs/requestError"},
         {"$ref": "#/$defs/state"},
+        {"$ref": "#/$defs/tool"},
         {"$ref": "#/$defs/conversationDropped"}
       ]
     },
@@ -93,6 +95,23 @@
       "type": "object",
       "required": ["event", "request", "state"],
       "properties": {"event": {"const": "state"}, "request": {"type": "string"}, "state": {"enum": ["loading", "running"]}}
+    },
+    "tool": {
+      "description": "A tool call of the model (spec 003): it runs, the person is asked (answer with tool.answer), it is done, it failed, or the person said no.",
+      "type": "object",
+      "required": ["event", "request", "call", "provider", "name", "tool", "title", "state"],
+      "properties": {
+        "event": {"const": "tool"},
+        "request": {"type": "string"},
+        "call": {"type": "string", "description": "the id of the call within the request"},
+        "provider": {"type": "string"},
+        "name": {"type": "string", "description": "the provider's name, to show"},
+        "tool": {"type": "string"},
+        "title": {"type": "string", "description": "what the tool does, to show"},
+        "state": {"enum": ["running", "ask", "done", "failed", "refused"]},
+        "summary": {"type": "string", "description": "ask, done, refused: the provider's words for the change; failed: why"}
+      },
+      "if": {"properties": {"state": {"const": "ask"}}}, "then": {"required": ["summary"]}
     },
     "conversationDropped": {
       "type": "object",
@@ -156,8 +175,8 @@
     },
     "permissions": {
       "type": "object",
-      "required": ["use", "background"],
-      "properties": {"use": {"$ref": "#/$defs/permissionState"}, "background": {"$ref": "#/$defs/permissionState"}}
+      "required": ["use", "background", "tools"],
+      "properties": {"use": {"$ref": "#/$defs/permissionState"}, "background": {"$ref": "#/$defs/permissionState"}, "tools": {"$ref": "#/$defs/permissionState"}}
     },
     "capabilityName": {"enum": ["answer", "transform", "transcribe", "speak", "describe"]},
     "capability": {
@@ -189,6 +208,7 @@
         "style": {"type": "string", "maxLength": 4000, "description": "an instruction about tone and form"}
       }
     },
+    "toolProviders": {"type": "array", "items": {"type": "string"}, "description": "answer only: the ids of the tool providers it may use (tools.list); one that is not installed is left out"},
     "startParams": {
       "type": "object",
       "required": ["capability"],
@@ -199,6 +219,7 @@
         "bounds": {"$ref": "#/$defs/bounds"},
         "private": {"type": "boolean", "description": "nothing of the request is kept, not even a usage entry"},
         "priority": {"enum": ["foreground", "background"], "description": "the app's claim; it can lower its priority, never raise it"},
+        "tools": {"$ref": "#/$defs/toolProviders"},
         "label": {"type": "string", "description": "a name for the app to show; it never decides access"}
       },
       "allOf": [
@@ -276,7 +297,8 @@
             "languages": {"type": "array", "items": {"$ref": "#/$defs/language"}},
             "voices": {"type": "array", "items": {"$ref": "#/$defs/voice"}},
             "max_request_bytes": {"type": "integer", "minimum": 1},
-            "max_result_chars": {"type": "integer", "minimum": 1}
+            "max_result_chars": {"type": "integer", "minimum": 1},
+            "tools": {"type": "boolean", "description": "the installed model can use tools"}
           }
         }
       },
@@ -303,7 +325,7 @@
         "params": {
           "type": "object",
           "required": ["app"],
-          "properties": {"app": {"type": "string"}, "use": {"$ref": "#/$defs/permissionState"}, "background": {"$ref": "#/$defs/permissionState"}}
+          "properties": {"app": {"type": "string"}, "use": {"$ref": "#/$defs/permissionState"}, "background": {"$ref": "#/$defs/permissionState"}, "tools": {"$ref": "#/$defs/permissionState"}}
         },
         "result": {"$ref": "#/$defs/permissions"}
       },
@@ -374,12 +396,38 @@
             "input": {"$ref": "#/$defs/answerInput"},
             "options": {"type": "object"},
             "bounds": {"$ref": "#/$defs/bounds"},
-            "priority": {"enum": ["foreground", "background"]}
+            "priority": {"enum": ["foreground", "background"]},
+            "tools": {"$ref": "#/$defs/toolProviders"}
           }
         },
         "result": {"$ref": "#/$defs/methods/request.start/result"}
       },
-      "conversation.close": {"params": {"type": "object", "required": ["conversation"], "properties": {"conversation": {"type": "string"}}}, "result": {"type": "object"}}
+      "conversation.close": {"params": {"type": "object", "required": ["conversation"], "properties": {"conversation": {"type": "string"}}}, "result": {"type": "object"}},
+      "tools.list": {
+        "params": {"type": "object"},
+        "result": {"type": "object", "required": ["providers"], "properties": {"providers": {"type": "array", "items": {
+          "type": "object",
+          "required": ["id", "name", "description", "tools"],
+          "properties": {
+            "id": {"type": "string"},
+            "name": {"type": "string"},
+            "description": {"type": "string"},
+            "tools": {"type": "array", "items": {
+              "type": "object",
+              "required": ["name", "title", "changes"],
+              "properties": {"name": {"type": "string"}, "title": {"type": "string"}, "changes": {"type": "boolean", "description": "it changes something: the person is asked first"}}
+            }}
+          }
+        }}}}
+      },
+      "tool.answer": {
+        "params": {
+          "type": "object",
+          "required": ["request", "call", "allow"],
+          "properties": {"request": {"type": "string"}, "call": {"type": "string"}, "allow": {"type": "boolean"}}
+        },
+        "result": {"type": "object"}
+      }
     }
   }
 }

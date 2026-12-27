@@ -5,6 +5,7 @@
 //! socket, so it works while the thread waits for the service.
 
 use crate::media::Picked;
+use crate::tools::{Call, Provider};
 use glassine_assistant_client::{b64, Canceller, Client, Error, Options, Request};
 use serde_json::{json, Value};
 use std::sync::mpsc;
@@ -16,6 +17,8 @@ pub struct Question {
     pub images: Vec<Picked>,
     /// also have the answer spoken (`options.speak`): text and speech come together, in one request
     pub aloud: bool,
+    /// the tool providers it may use (spec 003); such an answer is not spoken as it is written
+    pub tools: Vec<String>,
 }
 
 impl Question {
@@ -33,6 +36,7 @@ pub struct Voiced {
     pub prefix: String,
     pub images: Vec<Picked>,
     pub aloud: bool,
+    pub tools: Vec<String>,
 }
 
 /// What the window asks of the service thread.
@@ -66,6 +70,10 @@ pub enum Msg {
         channels: u32,
         pcm: Vec<u8>,
     },
+    /// a tool call began, went on, or waits for the person's yes
+    Tool(Call),
+    /// the tool providers of the system
+    Providers(Vec<Provider>),
     End(String),
     Failed {
         code: Option<String>,
@@ -164,8 +172,8 @@ impl Worker {
     }
 
     fn start(&mut self, q: &Question) -> Result<Request, Error> {
-        let mut opts = Options::default();
-        if q.aloud {
+        let mut opts = Options { tools: q.tools.clone(), ..Options::default() };
+        if q.aloud && q.tools.is_empty() {
             opts = opts.option("speak", true);
         }
         let input = turn_input(&q.text, &q.images);
@@ -225,6 +233,11 @@ impl Worker {
                     // `partial` (a provisional transcription) and kinds not known yet: ignored
                     _ => {}
                 },
+                "tool" => {
+                    if let Some(c) = Call::from_event(&ev.body) {
+                        (self.tx)(Msg::Tool(c));
+                    }
+                }
                 "end" => return Some((answer, ev.body["reason"].as_str().unwrap_or("finished").to_string())),
                 "error" => {
                     let e: &Value = &ev.body["error"];
@@ -288,7 +301,7 @@ impl Worker {
         }
         (self.tx)(Msg::Transcript(said.clone()));
         let text = if v.prefix.trim().is_empty() { said } else { format!("{} {said}", v.prefix.trim()) };
-        self.ask(&Question { text, images: v.images, aloud: v.aloud });
+        self.ask(&Question { text, images: v.images, aloud: v.aloud, tools: v.tools });
     }
 
     /// Reading an answer aloud: the speech comes as audio pieces, sentence by sentence.

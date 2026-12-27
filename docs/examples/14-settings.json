@@ -19,7 +19,8 @@
         "id": 1,
         "result": {
           "use": "allowed",
-          "background": "allowed"
+          "background": "allowed",
+          "tools": "unasked"
         }
       }
     },
@@ -39,11 +40,13 @@
           "apps": {
             "org.example.Notes": {
               "use": "allowed",
-              "background": "allowed"
+              "background": "allowed",
+              "tools": "unasked"
             },
             "org.glassine.Keyboard": {
               "use": "allowed",
-              "background": "unasked"
+              "background": "unasked",
+              "tools": "unasked"
             }
           }
         }

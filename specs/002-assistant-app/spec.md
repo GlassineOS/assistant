@@ -149,7 +149,7 @@ answer.
 
 ## Out of scope
 
-- The assistant acting on other apps or the system.
+- The assistant acting on other apps or the system (added by spec 003, with the person's yes).
 - Syncing conversations between devices.
 - Choosing between models, updating or removing the model from the app (the first-start offer
   of the one model the service suggests is in scope).

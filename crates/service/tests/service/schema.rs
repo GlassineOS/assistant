@@ -175,6 +175,24 @@ fn the_services_own_lines_match_the_schema() {
     let t = call(&mut raw, "conversation.turn", json!({"conversation": cid, "input": {"text": "hi"}}));
     raw.until_end(t["result"]["request"].as_str().unwrap());
     call(&mut raw, "conversation.close", json!({"conversation": cid}));
+    // tools: one that looks, one that is asked for
+    env.provider(
+        "org.example.Things",
+        r#"case "$c" in *prepare*) echo '{"ok":true,"summary":"Do it?"}';; *) echo '{"ok":true,"result":"Done."}';; esac"#,
+    );
+    env.settings().permission_set_tools("org.example.A", "allowed").unwrap();
+    call(&mut raw, "tools.list", json!({}));
+    for tool in ["look", "change"] {
+        let input = json!({"text": "x", "stub_call": {"name": tool, "arguments": {"arg": "a"}}});
+        let p = json!({"capability": "answer", "input": input, "tools": ["org.example.Things"]});
+        let r = call(&mut raw, "request.start", p);
+        let rid = r["result"]["request"].as_str().unwrap().to_string();
+        if tool == "change" {
+            while raw.line()["state"] != "ask" {}
+            call(&mut raw, "tool.answer", json!({"request": rid, "call": "t1", "allow": true}));
+        }
+        raw.until_end(&rid);
+    }
     // a request that is stopped, and errors of every kind that need no setup
     let r =
         call(&mut raw, "request.start", json!({"capability": "answer", "input": {"text": "x", "stub_words": 3000}}));

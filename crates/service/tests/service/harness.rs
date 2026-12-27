@@ -131,6 +131,7 @@ impl Setup {
             "engine_command": engine,
             "model_manifest": dir.join("model.json"),
             "system_apps_file": dir.join("system-apps"),
+            "tools_dir": dir.join("tools"),
             "meminfo": meminfo,
             "psi": dir.join("no-psi"),
             "memory_margin_mb": 1,
@@ -240,6 +241,32 @@ impl Env {
 
     pub fn set_mem_available(&self, bytes: u64) {
         write_meminfo(&self.meminfo, bytes);
+    }
+
+    /// A provider of three tools (spec 003), its program a shell script that gets the call on stdin
+    /// and keeps every call in `<id>.calls`: `look`, `change` (asked for), `odd` (takes a colour).
+    pub fn provider(&self, id: &str, script: &str) {
+        let d = self.dir.join("tools");
+        fs::create_dir_all(&d).unwrap();
+        let sh = format!("read -r c; echo \"$c\" >> '{}'; {script}", self.calls_file(id).display());
+        let tool = |name: &str, changes: bool, arg: Value| {
+            json!({"name": name, "title": format!("Title of {name}"), "description": "d", "changes": changes,
+                   "parameters": {"type": "object", "properties": {"arg": arg}, "required": ["arg"]}})
+        };
+        let v = json!({"version": 1, "id": id, "name": "Things", "description": "d", "command": ["/bin/sh", "-c", sh],
+            "tools": [tool("look", false, json!({"type": "string"})), tool("change", true, json!({"type": "string"})),
+                      tool("odd", false, json!({"type": "string", "enum": ["red", "blue"]}))]});
+        fs::write(d.join(format!("{id}.json")), v.to_string()).unwrap();
+    }
+
+    fn calls_file(&self, id: &str) -> PathBuf {
+        self.dir.join("tools").join(format!("{id}.calls"))
+    }
+
+    /// Every call the provider's program was given.
+    pub fn calls(&self, id: &str) -> Vec<Value> {
+        let t = fs::read_to_string(self.calls_file(id)).unwrap_or_default();
+        t.lines().map(|l| serde_json::from_str(l).unwrap()).collect()
     }
 
     /// `engine` of the service's `status`.

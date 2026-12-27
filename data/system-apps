@@ -1,4 +1,5 @@
 # The system's own apps: allowed to use the assistant without being asked (spec 001 FR-003).
-# One application id per line. Background use is never on until the person turns it on.
-org.glassine.Assistant
+# One application id per line, with `tools` behind it when it may also use the system's tools
+# (spec 003 FR-004). Background use is never on until the person turns it on.
+org.glassine.Assistant tools
 org.glassine.Keyboard

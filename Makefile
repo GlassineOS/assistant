@@ -89,6 +89,8 @@ engine-unit:
 	mkdir -p engine/build-unit
 	$(CXX) -std=c++17 -O1 -Wall -Wextra -Werror -Iengine/src engine/test/playout_test.cpp engine/src/audio.cpp -o engine/build-unit/playout-test
 	engine/build-unit/playout-test
+	$(CXX) -std=c++17 -O1 -Wall -Wextra -Werror -Iengine/src -Iengine/llama.cpp/vendor engine/test/toolcall_test.cpp -o engine/build-unit/toolcall-test
+	engine/build-unit/toolcall-test
 
 engine-smoke: engine
 	tools/engine-smoke.sh $(ENGINE_BIN)

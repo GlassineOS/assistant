@@ -16,6 +16,7 @@ use crate::install::Installer;
 use crate::mem;
 use crate::perms::{Perms, State};
 use crate::proto::{response, ConnTx, Fail, Reply, BACKLOG, VERSION};
+use crate::tools::{self, Outcome, Provider};
 use crate::usage::Usage;
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -48,6 +49,8 @@ pub enum Msg {
     },
     Close(u64),
     Engine(u64, EngineLine),
+    /// a tool's program ended: the request, which of its runs, what it came to
+    Tool(String, u64, Outcome),
     /// the installed model changed (installed, removed, or an installation ended): what was
     /// learned from the old one is stale (FR-033)
     ModelChanged,
@@ -67,6 +70,29 @@ enum RState {
     /// `begin` sent
     Beginning,
     Begun,
+    /// the model called a tool: its program runs, or the person is asked; the engine has let go
+    Tool,
+}
+
+#[derive(PartialEq, Eq, Clone, Copy, Debug)]
+enum CallState {
+    Preparing,
+    /// the person is asked
+    Asking,
+    Running,
+}
+
+/// The tool call a request waits for (spec 003).
+struct Call {
+    id: String,
+    provider: usize,
+    tool: String,
+    args: Value,
+    summary: String,
+    state: CallState,
+    /// tells the answer of this run from one that is no longer waited for
+    run: u64,
+    since: Instant,
 }
 
 struct Conn {
@@ -103,6 +129,14 @@ struct Req {
     ending: Option<&'static str>,
     seq: u64,
     last_step: u64,
+    /// the providers the request may use
+    tools: Vec<Provider>,
+    /// what the person said, for the providers (FR-007)
+    said: String,
+    calls: u32,
+    call: Option<Call>,
+    /// the engine's conversation for a request with tools that belongs to none of the app's
+    own_conv: Option<String>,
 }
 
 #[derive(Clone, Default)]
@@ -275,6 +309,11 @@ impl Core {
         if self.backpressured {
             upto(Duration::from_millis(20));
         }
+        for q in self.reqs.values() {
+            if let Some(c) = q.call.as_ref().filter(|c| c.state == CallState::Asking) {
+                upto((c.since + tools::ASK_TIME).saturating_duration_since(now));
+            }
+        }
         match &self.engine {
             Some(e) => {
                 if let Some(f) = &e.inflight {
@@ -303,6 +342,7 @@ impl Core {
             Msg::Bad { conn, id, fail } => self.send(conn, &response(&id, &Err(fail))),
             Msg::Close(conn) => self.close(conn),
             Msg::Engine(gen, line) => self.on_engine(gen, line),
+            Msg::Tool(r, run, o) => self.tool_ended(&r, run, o),
             Msg::ModelChanged => self.model_changed(),
             Msg::Shutdown => {}
         }
@@ -336,6 +376,18 @@ impl Core {
         if overrun {
             self.engine_failed("the engine did not answer in time");
             return;
+        }
+        // no answer is a no (spec 003 FR-006)
+        let late: Vec<String> = self
+            .reqs
+            .iter()
+            .filter(|(_, q)| {
+                q.call.as_ref().is_some_and(|c| c.state == CallState::Asking && c.since.elapsed() >= tools::ASK_TIME)
+            })
+            .map(|(r, _)| r.clone())
+            .collect();
+        for r in late {
+            self.refused(&r);
         }
         // memory: give the model back when nothing is computing (FR-021)
         let idle = self.reqs.is_empty() && self.hello_waiters.is_empty() && self.ops.is_empty();
@@ -377,6 +429,7 @@ impl Core {
                 | "permission.get"
                 | "permission.set"
                 | "permission.list"
+                | "tools.list"
                 | "usage.list"
                 | "usage.clear"
                 | "model.state"
@@ -453,6 +506,8 @@ impl Core {
                 }
                 self.installer.remove()
             }),
+            "tools.list" => Ok(tools::list(&tools::load(&self.cfg.tools_dir))),
+            "tool.answer" => self.tool_answer(&app, p),
             "request.start" => self.start(conn, &app, front, bytes, p, None),
             "request.input" => self.input(conn, &app, p),
             "request.stop" => self.stop(conn, &app, p),
@@ -495,6 +550,7 @@ impl Core {
             "voices": h.get("voices").cloned().unwrap_or(json!([])),
             "max_request_bytes": max,
             "max_result_chars": self.cfg.max_result_chars,
+            "tools": h.get("tools").and_then(|t| t.as_bool()).unwrap_or(false),
         })
     }
 
@@ -519,7 +575,7 @@ impl Core {
 
     /// FR-003, FR-004: may this app ask now, and at what priority? `claim_bg`: the app says
     /// the work is background work; it can lower its priority, never raise it.
-    fn authorize(&mut self, app: &str, front: bool, claim_bg: bool) -> Result<Prio, Fail> {
+    fn authorize(&mut self, app: &str, front: bool, claim_bg: bool, with_tools: bool) -> Result<Prio, Fail> {
         match self.perms.state(app, "use") {
             State::Allowed => {}
             State::Refused => {
@@ -564,6 +620,23 @@ impl Core {
                 }
             }
         }
+        if with_tools {
+            let state = self.perms.state(app, "tools");
+            if state != State::Allowed {
+                let asked = state == State::Refused;
+                if !asked {
+                    self.ask(app, "tools");
+                }
+                return Err(Fail {
+                    permission: Some("tools"),
+                    state: Some(state.as_str()),
+                    ..Fail::new(
+                        if asked { "not-allowed" } else { "permission-needed" },
+                        "the person hasn't let this app use tools of the system",
+                    )
+                });
+            }
+        }
         Ok(if !front || claim_bg { Prio::Background } else { Prio::Foreground })
     }
 
@@ -604,7 +677,7 @@ impl Core {
             Some("background") => true,
             Some(_) => return Err(Fail::bad("priority: foreground or background")),
         };
-        let prio = self.authorize(app, front, claim_bg)?;
+        let prio = self.authorize(app, front, claim_bg, !spec.tools.is_empty())?;
         if conv.is_some() && spec.private {
             return Err(Fail::bad("a conversation turn can't be private: the conversation is kept while it is open"));
         }
@@ -616,6 +689,9 @@ impl Core {
             match cap {
                 None => return Err(Fail::new("unsupported", "the installed model doesn't offer this capability")),
                 Some(c) => spec.check_kinds(c)?,
+            }
+            if !spec.tools.is_empty() && h.get("tools").and_then(|t| t.as_bool()) != Some(true) {
+                return Err(Fail::new("unsupported", "the installed model can't use tools"));
             }
             let max = h.get("max_request_bytes").and_then(|v| v.as_u64()).unwrap_or(u64::MAX);
             if bytes as u64 > max {
@@ -640,8 +716,16 @@ impl Core {
         if !loaded_or_loading {
             self.memory_check()?;
         }
+        // a provider that isn't installed (any more) is left out: an app may name what it once saw
+        let providers: Vec<Provider> = if spec.tools.is_empty() {
+            Vec::new()
+        } else {
+            tools::load(&self.cfg.tools_dir).into_iter().filter(|p| spec.tools.contains(&p.id)).collect()
+        };
+        let said = spec.input.get("text").and_then(|t| t.as_str()).unwrap_or("").to_string();
         let id = format!("r{}", self.next_id);
         self.next_id += 1;
+        let own_conv = (conv.is_none() && !providers.is_empty()).then(|| format!("t{id}"));
         let seq = self.next_id;
         let stream = spec.stream;
         if let Some(c) = &conv {
@@ -675,6 +759,11 @@ impl Core {
                 ending: None,
                 seq,
                 last_step: 0,
+                tools: providers,
+                said,
+                calls: 0,
+                call: None,
+                own_conv,
             },
         );
         if let Some(c) = self.conns.get_mut(&conn) {
@@ -745,7 +834,7 @@ impl Core {
             _ => return,
         };
         match state {
-            RState::Queued => {
+            RState::Queued | RState::Tool => {
                 self.emit_end(r, conn, reason);
                 self.finalize(r);
             }
@@ -775,6 +864,11 @@ impl Core {
         if let Some(cv) = q.conv.as_ref().and_then(|c| self.convs.get_mut(c)) {
             cv.busy = None;
         }
+        if let Some(c) = q.own_conv {
+            if self.engine.as_ref().is_some_and(|e| e.phase == Phase::Ready) {
+                self.ops.push_back(Op::Drop(c));
+            }
+        }
         if !q.private {
             self.usage.add(&q.app, &q.capability, q.started_unix, q.compute.as_millis() as u64);
         }
@@ -783,7 +877,7 @@ impl Core {
     }
 
     fn conv_open(&mut self, conn: u64, app: &str, front: bool, p: &Value) -> Reply {
-        self.authorize(app, front, false)?;
+        self.authorize(app, front, false, false)?;
         let (_, nconv) = self.app_counts(app);
         if nconv >= self.cfg.max_conversations_per_app {
             return Err(Fail::new("busy", "too many conversations of this app are open"));
@@ -1091,7 +1185,12 @@ impl Core {
                         "input": q.input, "options": q.options, "bounds": bounds,
                         "stream": q.stream,
                     });
-                    if let Some(c) = &q.conv {
+                    if !q.tools.is_empty() {
+                        m["tools"] = tools::offer(&q.tools);
+                        // the last answer is one in words
+                        m["call"] = json!(q.calls < tools::MAX_CALLS);
+                    }
+                    if let Some(c) = q.conv.as_ref().or(q.own_conv.as_ref()) {
                         m["conversation"] = json!(c);
                     }
                     if let Some(i) = instruction {
@@ -1193,6 +1292,21 @@ impl Core {
                         conn.convs.remove(c);
                     }
                     self.send(cv.conn, &json!({"event": "conversation.dropped", "conversation": c}));
+                }
+                // what a tool came to can't be told without the question before it
+                let lost: Vec<(String, u64)> = self
+                    .reqs
+                    .iter()
+                    .filter(|(_, q)| {
+                        q.calls > 0
+                            && matches!(q.state, RState::Tool | RState::Queued)
+                            && q.conv.as_deref().or(q.own_conv.as_deref()) == Some(c)
+                    })
+                    .map(|(r, q)| (r.clone(), q.conn))
+                    .collect();
+                for (r, conn) in lost {
+                    self.emit_error(&r, conn, &Fail::new("failed", "the assistant had to stop working on this"));
+                    self.finalize(&r);
                 }
             }
         }
@@ -1331,9 +1445,14 @@ impl Core {
         }
         let mut length_hit = false;
         let pieces = v.get("pieces").and_then(|p| p.as_array()).cloned().unwrap_or_default();
+        let mut call = None;
         for pc in pieces {
             if length_hit {
                 break;
+            }
+            if pc["kind"] == "tool_call" {
+                call = Some((pc["name"].as_str().unwrap_or("").to_string(), pc["arguments"].clone()));
+                continue;
             }
             if let Some(out) = self.piece(r, pc, &mut length_hit) {
                 self.send(conn, &out);
@@ -1346,6 +1465,14 @@ impl Core {
                     self.begin_stop(r, "length");
                 } else {
                     self.finish(r, conn, "length");
+                }
+            }
+            Some("done") if call.is_some() && v["reason"] == "tool" => {
+                if let Some(e) = self.engine.as_mut() {
+                    e.held.remove(r);
+                }
+                if let Some((name, args)) = call {
+                    self.called(r, &name, args);
                 }
             }
             Some("done") => {
@@ -1362,6 +1489,152 @@ impl Core {
                 }
             }
             _ => {}
+        }
+    }
+
+    // ---- tools (spec 003) -------------------------------------------------------------
+
+    /// The model called a tool. Nothing runs that wasn't offered or doesn't fit its declaration
+    /// (FR-005); what changes something is worked out first, then the person is asked (FR-006).
+    fn called(&mut self, r: &str, name: &str, args: Value) {
+        self.next_id += 1;
+        let run = self.next_id;
+        let Some(q) = self.reqs.get_mut(r) else { return };
+        q.calls += 1;
+        q.state = RState::Tool;
+        let found = q.tools.iter().position(|p| p.tools.iter().any(|t| t.name == name));
+        let (Some(provider), true) = (found, q.calls <= tools::MAX_CALLS) else {
+            return self.give_result(r, name, "This tool can't be used.");
+        };
+        let tool = q.tools[provider].tools.iter().find(|t| t.name == name).cloned();
+        let Some(tool) = tool else { return };
+        q.call = Some(Call {
+            id: format!("t{}", q.calls),
+            provider,
+            tool: name.to_string(),
+            args: args.clone(),
+            summary: String::new(),
+            state: if tool.changes { CallState::Preparing } else { CallState::Running },
+            run,
+            since: Instant::now(),
+        });
+        if let Err(why) = tools::check(&tool, &args) {
+            return self.tool_failed(r, &format!("The call was wrong: {why}."));
+        }
+        self.tool_event(r, "running", None);
+        self.tool_run(r);
+    }
+
+    /// Starts the provider's program for the call as it stands.
+    fn tool_run(&mut self, r: &str) {
+        let Some(q) = self.reqs.get(r) else { return };
+        let Some(c) = &q.call else { return };
+        let op = if c.state == CallState::Preparing { "prepare" } else { "run" };
+        let (command, tool, args) = (q.tools[c.provider].command.clone(), c.tool.clone(), c.args.clone());
+        let (said, run, time) = (q.said.clone(), c.run, self.cfg.tool_timeout);
+        let (tx, r) = (self.tx.clone(), r.to_string());
+        std::thread::spawn(move || {
+            let o = tools::run(&command, op, &tool, &args, &said, time);
+            let _ = tx.send(Msg::Tool(r, run, o));
+        });
+    }
+
+    fn tool_event(&self, r: &str, state: &str, summary: Option<&str>) {
+        let Some(q) = self.reqs.get(r) else { return };
+        let Some(c) = &q.call else { return };
+        let p = &q.tools[c.provider];
+        let title = p.tools.iter().find(|t| t.name == c.tool).map_or("", |t| t.title.as_str());
+        let mut e = json!({"event": "tool", "request": r, "call": c.id, "provider": p.id, "name": p.name,
+            "tool": c.tool, "title": title, "state": state});
+        if let Some(s) = summary.filter(|s| !s.is_empty()) {
+            e["summary"] = json!(s);
+        }
+        self.send(q.conn, &e);
+    }
+
+    /// A provider's program ended (or was ended).
+    fn tool_ended(&mut self, r: &str, run: u64, o: Outcome) {
+        let Some(c) = self.reqs.get_mut(r).and_then(|q| q.call.as_mut()).filter(|c| c.run == run) else { return };
+        match (o, c.state) {
+            (Err(why), _) => {
+                let why = if why.is_empty() { "The tool didn't work.".to_string() } else { why };
+                self.tool_failed(r, &why);
+            }
+            (Ok(d), CallState::Preparing) => {
+                if let Some(a) = d.arguments {
+                    c.args = a;
+                }
+                c.summary = d.summary.clone();
+                c.state = CallState::Asking;
+                c.since = Instant::now();
+                self.tool_event(r, "ask", Some(&d.summary));
+            }
+            (Ok(d), _) => {
+                let (tool, summary) = (c.tool.clone(), c.summary.clone());
+                self.tool_event(r, "done", Some(&summary));
+                self.give_result(r, &tool, &d.result);
+            }
+        }
+    }
+
+    fn tool_failed(&mut self, r: &str, why: &str) {
+        let Some(tool) = self.reqs.get(r).and_then(|q| q.call.as_ref()).map(|c| c.tool.clone()) else { return };
+        self.tool_event(r, "failed", Some(why));
+        self.no_more_calls(r);
+        self.give_result(
+            r,
+            &tool,
+            &format!("Error: nothing was done or changed. {why} Tell the user that it was not done."),
+        );
+    }
+
+    /// After a failure or a no the model only says so: a small one otherwise tries the next tool,
+    /// even the one that does the opposite.
+    fn no_more_calls(&mut self, r: &str) {
+        if let Some(q) = self.reqs.get_mut(r) {
+            q.calls = tools::MAX_CALLS;
+        }
+    }
+
+    fn refused(&mut self, r: &str) {
+        let Some(c) = self.reqs.get(r).and_then(|q| q.call.as_ref()) else { return };
+        let (tool, summary) = (c.tool.clone(), c.summary.clone());
+        self.tool_event(r, "refused", Some(&summary));
+        self.no_more_calls(r);
+        self.give_result(
+            r,
+            &tool,
+            "The user said no, so nothing was done or changed. Tell the user that it was not done.",
+        );
+    }
+
+    /// The person's answer, brought by the app that asked them.
+    fn tool_answer(&mut self, app: &str, p: &Value) -> Reply {
+        let r = self.owned_request(app, p)?;
+        let allow = p.get("allow").and_then(|a| a.as_bool()).ok_or_else(|| Fail::bad("allow: true or false"))?;
+        let id = p.get("call").and_then(|c| c.as_str()).ok_or_else(|| Fail::bad("call: an id"))?;
+        let asking = self
+            .reqs
+            .get_mut(&r)
+            .and_then(|q| q.call.as_mut())
+            .filter(|c| c.id == id && c.state == CallState::Asking)
+            .ok_or_else(|| not_yours("question"))?;
+        if allow {
+            asking.state = CallState::Running;
+            self.tool_event(&r, "running", None);
+            self.tool_run(&r);
+        } else {
+            self.refused(&r);
+        }
+        Ok(json!({}))
+    }
+
+    /// The request goes back to the model with what the tool came to.
+    fn give_result(&mut self, r: &str, tool: &str, text: &str) {
+        if let Some(q) = self.reqs.get_mut(r) {
+            q.call = None;
+            q.input = json!({"tool_result": {"name": tool, "text": text}});
+            q.state = RState::Queued;
         }
     }
 
@@ -1430,6 +1703,8 @@ struct Spec {
     bounds: Bounds,
     private: bool,
     stream: bool,
+    /// the ids of the providers whose tools it may use
+    tools: Vec<String>,
 }
 
 impl Spec {
@@ -1554,5 +1829,21 @@ fn parse_start(capability: &str, p: &Value, max_chars: usize) -> Result<Spec, Fa
         None => false,
         Some(v) => v.as_bool().ok_or_else(|| Fail::bad("private: true or false"))?,
     };
-    Ok(Spec { input, options, bounds, private, stream })
+    let tools: Vec<String> = match p.get("tools") {
+        None | Some(Value::Null) => Vec::new(),
+        Some(t) => t
+            .as_array()
+            .and_then(|a| a.iter().map(|s| s.as_str().map(str::to_string)).collect::<Option<_>>())
+            .ok_or_else(|| Fail::bad("tools: a list of provider ids"))?,
+    };
+    if !tools.is_empty() && capability != "answer" {
+        return Err(Fail::bad("tools: only answer uses them"));
+    }
+    if !tools.is_empty() && options.get("speak").and_then(|s| s.as_bool()) == Some(true) {
+        return Err(Fail::new("unsupported", "an answer with tools can't be spoken as it is written; use speak on it"));
+    }
+    if input.get("tool_result").is_some() {
+        return Err(Fail::bad("input.tool_result: only the service says what a tool returned"));
+    }
+    Ok(Spec { input, options, bounds, private, stream, tools })
 }

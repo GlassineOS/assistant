@@ -5,13 +5,14 @@
 //! fake audio, counts streamed audio, and keeps conversations.
 //!
 //!   glassine-assistant-engine-stub [--step-ms N] [--load-ms N] [--max-parallel N]
-//!       [--max-convs N] [--memory-bytes N] [--fail-load] [--max-step-ms N]
+//!       [--max-convs N] [--memory-bytes N] [--fail-load] [--no-tools] [--max-step-ms N]
 //!
 //! Test hooks in a request's `input` (a real engine ignores unknown fields): `stub_words`
 //! (answer with that many words), `stub_crash` (exit at `begin`), `stub_hang` (never answer a
 //! `step`), `stub_draft` (answer through a stand-in for speculative decoding: a draft guesses
 //! words, a guess is kept only when the model's own next word is the same, FR-023; the answer
-//! must be the same with and without it).
+//! must be the same with and without it), `stub_call` (`{"name", "arguments"}`: call that tool; a
+//! result that has the word AGAIN in it is answered with the same call while calls are allowed).
 
 use serde_json::{json, Value};
 use std::collections::{HashMap, VecDeque};
@@ -25,6 +26,7 @@ struct Args {
     max_convs: usize,
     memory_bytes: u64,
     fail_load: bool,
+    no_tools: bool,
     max_step_ms: u64,
 }
 
@@ -32,6 +34,7 @@ struct Job {
     pieces: VecDeque<Value>,
     stream: Option<Stream>,
     hang: bool,
+    call: Option<Value>,
 }
 
 struct Stream {
@@ -119,6 +122,7 @@ fn main() {
         max_convs: 8,
         memory_bytes: 0,
         fail_load: false,
+        no_tools: false,
         max_step_ms: 200,
     };
     let mut it = std::env::args().skip(1);
@@ -132,6 +136,7 @@ fn main() {
             "--memory-bytes" => a.memory_bytes = num(&mut it),
             "--max-step-ms" => a.max_step_ms = num(&mut it),
             "--fail-load" => a.fail_load = true,
+            "--no-tools" => a.no_tools = true,
             _ => {
                 eprintln!("glassine-assistant-engine-stub: unknown argument {k}");
                 std::process::exit(2);
@@ -139,6 +144,8 @@ fn main() {
         }
     }
     let mut jobs: HashMap<String, Job> = HashMap::new();
+    // the last tool call of each conversation
+    let mut called: HashMap<String, Value> = HashMap::new();
     let mut convs: Vec<(String, u32)> = Vec::new();
     let stdin = std::io::stdin();
     let mut out = std::io::stdout().lock();
@@ -172,6 +179,7 @@ fn main() {
                 reply["max_request_bytes"] = json!(8 << 20);
                 reply["max_parallel"] = json!(a.max_parallel);
                 reply["max_step_ms"] = json!(a.max_step_ms);
+                reply["tools"] = json!(!a.no_tools);
                 if a.memory_bytes > 0 {
                     reply["memory_bytes"] = json!(a.memory_bytes);
                 }
@@ -194,7 +202,9 @@ fn main() {
                 } else if inp["stub_crash"] == true {
                     std::process::exit(3);
                 } else {
-                    let mut job = Job { pieces: VecDeque::new(), stream: None, hang: inp["stub_hang"] == true };
+                    let mut job =
+                        Job { pieces: VecDeque::new(), stream: None, hang: inp["stub_hang"] == true, call: None };
+                    let conv = m["conversation"].as_str().unwrap_or("").to_string();
                     let turn = m["conversation"].as_str().map(|c| {
                         if let Some(e) = convs.iter_mut().find(|(n, _)| n == c) {
                             e.1 += 1;
@@ -211,8 +221,18 @@ fn main() {
                     match m["capability"].as_str().unwrap_or("") {
                         "answer" => {
                             let said = inp["text"].as_str().unwrap_or("");
+                            let result = inp["tool_result"]["text"].as_str();
+                            let may = m["tools"].is_array() && m["call"] != false;
+                            if inp["stub_call"].is_object() && may {
+                                called.insert(conv.clone(), inp["stub_call"].clone());
+                                job.call = Some(inp["stub_call"].clone());
+                            } else if may && result.is_some_and(|r| r.contains("AGAIN")) {
+                                job.call = called.get(&conv).cloned();
+                            }
                             let ws: Vec<String> = if let Some(n) = inp["stub_words"].as_u64() {
                                 (1..=n).map(|i| format!("w{i}")).collect()
+                            } else if let Some(r) = result {
+                                words(&format!("{} came to: {r}", inp["tool_result"]["name"].as_str().unwrap_or("")))
                             } else {
                                 let mut w = words(&format!(
                                     "You said: {said}{}",
@@ -224,7 +244,7 @@ fn main() {
                                 w
                             };
                             let ws = if inp["stub_draft"] == true { with_draft(&ws) } else { ws };
-                            job.pieces = text_pieces(&ws);
+                            job.pieces = if job.call.is_some() { VecDeque::new() } else { text_pieces(&ws) };
                             if opt["speak"] == true {
                                 // text and speech interleaved, as the real engine writes a mixed answer:
                                 // the speech of every few words follows them (first piece of a
@@ -323,6 +343,11 @@ fn main() {
                     reply["state"] = json!(state);
                     if state == "done" {
                         reply["reason"] = json!("finished");
+                        if let Some(c) = &j.call {
+                            reply["reason"] = json!("tool");
+                            reply["pieces"] =
+                                json!([{"kind": "tool_call", "name": c["name"], "arguments": c["arguments"]}]);
+                        }
                         jobs.remove(&req);
                     }
                 }

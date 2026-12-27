@@ -87,13 +87,15 @@ pub type Result<T> = std::result::Result<T, Error>;
 
 /// Options of a request, all optional: `options` (what the capability takes: the
 /// transformation, the language, the voice, ...), `bounds` (FR-015), `private` (FR-007),
-/// `background` (the app says this is background work, FR-003).
+/// `background` (the app says this is background work, FR-003), `tools` (the ids of the tool
+/// providers an `answer` may use, spec 003; the app then answers `ask` events, [`Client::tool_answer`]).
 #[derive(Default, Clone)]
 pub struct Options {
     pub options: Map<String, Value>,
     pub bounds: Map<String, Value>,
     pub private: bool,
     pub background: bool,
+    pub tools: Vec<String>,
 }
 
 impl Options {
@@ -113,9 +115,13 @@ impl Options {
         self.background = true;
         self
     }
+    pub fn tools(mut self, providers: &[&str]) -> Options {
+        self.tools = providers.iter().map(|p| p.to_string()).collect();
+        self
+    }
 }
 
-/// An event of the service: `kind` is its `event` field (`piece`, `end`, `error`, `state`,
+/// An event of the service: `kind` is its `event` field (`piece`, `end`, `error`, `state`, `tool`,
 /// `conversation.dropped`); `body` is the whole object.
 #[derive(Debug, Clone)]
 pub struct Event {
@@ -179,6 +185,12 @@ pub struct Canceller {
 impl Canceller {
     pub fn stop(&mut self, req: &Request) -> io::Result<()> {
         writeln!(self.w, "{}", json!({"id": "cancel", "method": "request.stop", "params": {"request": req.id}}))
+    }
+
+    /// The person's answer to a `tool` event of state `ask`, while another thread reads the events.
+    pub fn tool_answer(&mut self, request: &str, call: &str, allow: bool) -> io::Result<()> {
+        let p = json!({"request": request, "call": call, "allow": allow});
+        writeln!(self.w, "{}", json!({"id": "answer", "method": "tool.answer", "params": p}))
     }
 }
 
@@ -255,7 +267,7 @@ impl Client {
             let v = self.read_line()?;
             if let Some(resp) = self.take(v) {
                 if resp.get("id") != Some(&json!(id)) {
-                    continue; // the answer to a stop sent by a Canceller
+                    continue; // the answer to what a Canceller sent
                 }
                 return match resp.get("error") {
                     Some(e) => Err(Error::from_json(e)),
@@ -290,6 +302,9 @@ impl Client {
         }
         if o.background {
             p["priority"] = json!("background");
+        }
+        if !o.tools.is_empty() {
+            p["tools"] = json!(o.tools);
         }
         let r = self.call("request.start", p)?;
         Ok(Request { id: r["request"].as_str().ok_or_else(|| Error::Protocol("no request id".into()))?.to_string() })
@@ -375,11 +390,23 @@ impl Client {
 
     /// A turn with a full `input` (`text`, `images`, `audio` as in docs/service.md).
     pub fn conversation_turn_input(&mut self, conversation: &str, input: Value, o: &Options) -> Result<Request> {
-        let r = self.call(
-            "conversation.turn",
-            json!({"conversation": conversation, "input": input, "options": o.options, "bounds": o.bounds}),
-        )?;
+        let mut p = json!({"conversation": conversation, "input": input, "options": o.options, "bounds": o.bounds});
+        if !o.tools.is_empty() {
+            p["tools"] = json!(o.tools);
+        }
+        let r = self.call("conversation.turn", p)?;
         Ok(Request { id: r["request"].as_str().ok_or_else(|| Error::Protocol("no request id".into()))?.to_string() })
+    }
+
+    /// Spec 003: the tool providers of the system, `providers` with `id`, `name`, `description`, `tools`.
+    pub fn tools_list(&mut self) -> Result<Value> {
+        self.call("tools.list", json!({}))
+    }
+
+    /// The person's answer to a `tool` event of state `ask`.
+    pub fn tool_answer(&mut self, req: &Request, call: &str, allow: bool) -> Result<()> {
+        self.call("tool.answer", json!({"request": req.id, "call": call, "allow": allow}))?;
+        Ok(())
     }
 
     pub fn conversation_close(&mut self, conversation: &str) -> Result<()> {
@@ -403,6 +430,11 @@ impl Client {
             p["background"] = json!(b);
         }
         self.call("permission.set", p)
+    }
+
+    /// Settings only: whether requests of `app` may name tools (spec 003 FR-004).
+    pub fn permission_set_tools(&mut self, app: &str, state: &str) -> Result<Value> {
+        self.call("permission.set", json!({"app": app, "tools": state}))
     }
 
     /// Settings only: the usage list (FR-005), of one app or all.

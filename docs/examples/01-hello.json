@@ -19,7 +19,8 @@
           "sandboxed": true,
           "permissions": {
             "use": "allowed",
-            "background": "unasked"
+            "background": "unasked",
+            "tools": "unasked"
           },
           "capabilities": [
             {
@@ -100,7 +101,8 @@
             }
           ],
           "max_request_bytes": 8388608,
-          "max_result_chars": 1048576
+          "max_result_chars": 1048576,
+          "tools": true
         }
       }
     },
@@ -123,7 +125,8 @@
             "starts": 0,
             "loaded": false,
             "loads": 0
-          }
+          },
+          "tools": true
         }
       }
     }
