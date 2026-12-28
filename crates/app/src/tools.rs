@@ -95,12 +95,12 @@ impl Call {
         // a question that is answered is none any more
         let text = if self.state == CallState::Failed { &self.text } else { self.text.trim_end_matches('?') };
         match self.state {
-            CallState::Running => format!("{name}: {text}…"),
-            CallState::Ask => format!("{name} asks:"),
-            CallState::Done => format!("{name}: {text} – done"),
-            CallState::Failed => format!("{name}: it did not work. {text}"),
-            CallState::Refused => format!("{name}: {text} – not done"),
-            CallState::Stopped => format!("{name}: {text} – stopped"),
+            CallState::Running => tr!("{name}: {text}…", name = name, text = text),
+            CallState::Ask => tr!("{name} asks:", name = name),
+            CallState::Done => tr!("{name}: {text} – done", name = name, text = text),
+            CallState::Failed => tr!("{name}: it did not work. {text}", name = name, text = text),
+            CallState::Refused => tr!("{name}: {text} – not done", name = name, text = text),
+            CallState::Stopped => tr!("{name}: {text} – stopped", name = name, text = text),
         }
     }
 }
@@ -129,7 +129,7 @@ pub fn sheet(b: &mut Builder, v: &ToolsView, w: f64, h: f64) -> Vec<(Rect, Actio
     let inner = r_w - 2.0 * PAD;
     let sw = 72.0;
     let (body, small) = (b.m.line_height(FontKind::Body), b.m.line_height(FontKind::Small) * 1.2);
-    let foot = wrap(b.m, FontKind::Small, "You are asked before a tool changes anything.", inner);
+    let foot = wrap(b.m, FontKind::Small, tr!("You are asked before a tool changes anything."), inner);
     let rows: Vec<Vec<String>> =
         v.rows.iter().map(|(_, d, _)| wrap(b.m, FontKind::Small, d, inner - sw - 12.0)).collect();
     let row_h = |l: &Vec<String>| (body + 4.0 + l.len() as f64 * small).max(TAP) + 14.0;
@@ -138,7 +138,7 @@ pub fn sheet(b: &mut Builder, v: &ToolsView, w: f64, h: f64) -> Vec<(Rect, Actio
     b.fill(r);
     b.boxed(false, r, BoxKind::Card);
     let mut y = r.y + 14.0;
-    b.text_item(false, x + PAD, y, "Tools in this conversation", FontKind::Body, Colour::Ink, false);
+    b.text_item(false, x + PAD, y, tr!("Tools in this conversation"), FontKind::Body, Colour::Ink, false);
     y += body + 12.0;
     for (i, ((name, _, on), lines)) in v.rows.iter().zip(&rows).enumerate() {
         b.text_item(false, x + PAD, y, name, FontKind::Body, Colour::Ink, false);
@@ -148,7 +148,7 @@ pub fn sheet(b: &mut Builder, v: &ToolsView, w: f64, h: f64) -> Vec<(Rect, Actio
         }
         let s = Rect::new(r.right() - PAD - sw, y, sw, TAP);
         let (kind, colour) = if *on { (BoxKind::Primary, Colour::OnPrimary) } else { (BoxKind::Button, Colour::Ink) };
-        button(b, s, if *on { "On" } else { "Off" }, kind, colour);
+        button(b, s, if *on { tr!("On") } else { tr!("Off") }, kind, colour);
         let rh = row_h(lines);
         // the whole row is the switch
         hits.push((Rect::new(r.x, y - 6.0, r.w, rh), Action::Provider(i)));

@@ -39,7 +39,8 @@ call and ends; nothing is resident.
 ```
 
 - `id` is the file's name. `name` and `description` are for the person (the app's switches), `title`
-  too (what the app shows of a call).
+  too (what the app shows of a call). Each of the three may have translations beside it, as desktop files
+  do: `"name[de]": "Kalender"`. The service gives the app the one in the device's language.
 - A tool's `name` is `[a-z][a-z0-9_]*`, at most 48 characters, and its `description` and the
   arguments' are for the model: short and plain. Everything in them is read at the start of every
   conversation that uses the provider, which takes seconds on a small device.
@@ -71,7 +72,8 @@ nothing:
 {"ok": true, "summary": "Add “Zahnarzt” on Mon 28 Dec 2026, 09:30–10:30", "arguments": {"title": "Zahnarzt", "when": "2026-12-28T09:30"}}
 ```
 
-`summary` is what the person is asked, one line, with everything that matters worked out. `arguments` are
+`summary` is what the person is asked, one line, with everything that matters worked out, in the device's
+language (`LANG` of the environment). `arguments` are
 what `run` will be given (they need not match the declaration; leave them out to keep the call's).
 
 **`run`** does it, for a tool that changes something only after the person allowed it:

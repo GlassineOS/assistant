@@ -75,7 +75,21 @@ fn good_parameters(p: &Value) -> bool {
     types && required
 }
 
-fn parse(id: &str, v: &Value) -> Option<Provider> {
+/// The device's language ("de"), from the session's environment; "" when there is none.
+pub fn language() -> String {
+    let v = ["LC_ALL", "LC_MESSAGES", "LANG"].iter().filter_map(|k| std::env::var(k).ok()).find(|v| !v.is_empty());
+    let v = v.unwrap_or_default();
+    v.split(['_', '.', '@']).next().unwrap_or("").to_string()
+}
+
+/// A text for the person: `key[lang]` where there is one, else `key` (docs/tools.md).
+pub fn worded(v: &Value, key: &str, lang: &str) -> Option<String> {
+    let of = |k: &str| v.get(k).and_then(|s| s.as_str()).filter(|s| !s.is_empty()).map(str::to_string);
+    let plain = of(key)?;
+    Some(of(&format!("{key}[{lang}]")).unwrap_or(plain))
+}
+
+fn parse(id: &str, v: &Value, lang: &str) -> Option<Provider> {
     let s = |v: &Value, k: &str| v.get(k).and_then(|s| s.as_str()).filter(|s| !s.is_empty()).map(str::to_string);
     if v.get("version")? != 1 || s(v, "id")? != id {
         return None;
@@ -93,7 +107,7 @@ fn parse(id: &str, v: &Value) -> Option<Provider> {
             return None;
         }
         tools.push(Tool {
-            title: s(t, "title")?,
+            title: worded(t, "title", lang)?,
             description: s(t, "description")?,
             changes: t.get("changes")?.as_bool()?,
             name,
@@ -105,8 +119,8 @@ fn parse(id: &str, v: &Value) -> Option<Provider> {
     }
     Some(Provider {
         id: id.to_string(),
-        name: s(v, "name")?,
-        description: s(v, "description").unwrap_or_default(),
+        name: worded(v, "name", lang)?,
+        description: worded(v, "description", lang).unwrap_or_default(),
         command,
         tools,
     })
@@ -114,6 +128,7 @@ fn parse(id: &str, v: &Value) -> Option<Provider> {
 
 /// Every provider installed, by id. A declaration that isn't valid is left out as a whole.
 pub fn load(dir: &Path) -> Vec<Provider> {
+    let lang = language();
     let mut out: Vec<Provider> = std::fs::read_dir(dir)
         .into_iter()
         .flatten()
@@ -121,7 +136,7 @@ pub fn load(dir: &Path) -> Vec<Provider> {
         .filter_map(|e| {
             let p = e.path();
             let id = p.file_name()?.to_str()?.strip_suffix(".json")?.to_string();
-            parse(&id, &serde_json::from_str(&std::fs::read_to_string(&p).ok()?).ok()?)
+            parse(&id, &serde_json::from_str(&std::fs::read_to_string(&p).ok()?).ok()?, &lang)
         })
         .collect();
     out.sort_by(|a, b| a.id.cmp(&b.id));
@@ -287,9 +302,24 @@ mod tests {
     }
 
     #[test]
+    fn people_read_the_devices_language() {
+        let mut d = decl();
+        d["name[de]"] = json!("Prüfung");
+        d["tools"][0]["title[de]"] = json!("Einstellen");
+        d["tools"][1]["title[de]"] = json!("");
+        let p = parse("org.example.T", &d, "de").unwrap();
+        assert_eq!(
+            (p.name.as_str(), p.tools[0].title.as_str(), p.tools[1].title.as_str()),
+            ("Prüfung", "Einstellen", "Off")
+        );
+        assert_eq!(p.tools[0].name, "set_light");
+        assert_eq!(parse("org.example.T", &d, "fr").unwrap().tools[0].title, "Set");
+    }
+
+    #[test]
     fn a_declaration_is_taken_whole_or_not_at_all() {
-        assert_eq!(parse("org.example.T", &decl()).unwrap().tools.len(), 2);
-        assert!(parse("org.example.U", &decl()).is_none());
+        assert_eq!(parse("org.example.T", &decl(), "").unwrap().tools.len(), 2);
+        assert!(parse("org.example.U", &decl(), "").is_none());
         for (at, v) in [
             ("/version", json!(2)),
             ("/command", json!([])),
@@ -303,17 +333,17 @@ mod tests {
         ] {
             let mut d = decl();
             *d.pointer_mut(at).unwrap() = v;
-            assert!(parse("org.example.T", &d).is_none(), "{at}");
+            assert!(parse("org.example.T", &d, "").is_none(), "{at}");
         }
         // what changes something has to say so
         let mut d = decl();
         d["tools"][0].as_object_mut().unwrap().remove("changes");
-        assert!(parse("org.example.T", &d).is_none());
+        assert!(parse("org.example.T", &d, "").is_none());
     }
 
     #[test]
     fn arguments_are_checked() {
-        let p = parse("org.example.T", &decl()).unwrap();
+        let p = parse("org.example.T", &decl(), "").unwrap();
         let t = &p.tools[0];
         assert!(check(t, &json!({"percent": 40})).is_ok());
         assert!(check(t, &json!({"percent": 40, "how": "b"})).is_ok());

@@ -76,7 +76,7 @@ impl ModelState {
 pub fn size_words(bytes: u64) -> String {
     const MB: u64 = 1 << 20;
     if bytes >= 1000 * MB {
-        format!("{:.2} GB", bytes as f64 / (1u64 << 30) as f64)
+        format!("{} GB", crate::text::number(bytes as f64 / (1u64 << 30) as f64, 2))
     } else {
         format!("{} MB", (bytes + MB / 2) / MB)
     }
@@ -86,16 +86,18 @@ pub fn size_words(bytes: u64) -> String {
 /// what the person can do).
 pub fn failure_words(code: Option<&str>) -> &'static str {
     match code {
-        Some("no-space") => "There is not enough free space on this device for the model. Free some space, then try again.",
+        Some("no-space") => {
+            tr!("There is not enough free space on this device for the model. Free some space, then try again.")
+        }
         Some("no-connection") => {
-            "The download was interrupted because the connection failed. Check the network, then try again: it continues where it stopped."
+            tr!("The download was interrupted because the connection failed. Check the network, then try again: it continues where it stopped.")
         }
-        Some("download-failed") => "The server did not give the model. Try again in a while.",
+        Some("download-failed") => tr!("The server did not give the model. Try again in a while."),
         Some("checksum-mismatch") => {
-            "The downloaded file is not the one that was expected, so it was deleted. Try again."
+            tr!("The downloaded file is not the one that was expected, so it was deleted. Try again.")
         }
-        Some("install-failed") => "The model could not be set up on this device. Try again.",
-        _ => "The model could not be installed. Try again.",
+        Some("install-failed") => tr!("The model could not be set up on this device. Try again."),
+        _ => tr!("The model could not be installed. Try again."),
     }
 }
 
@@ -166,12 +168,12 @@ pub fn act(what: Do, tx: impl Fn(Msg) + Send + 'static) {
             Ok(v) => tx(Msg::Model(ModelState::parse(&v))),
             Err(e) => tx(Msg::ModelFailed(match e {
                 Error::Service { ref code, .. } if code == "busy" => {
-                    "The download is still stopping. Try again in a moment."
+                    tr!("The download is still stopping. Try again in a moment.")
                 }
                 Error::Service { ref code, .. } if code == "bad-request" => {
-                    "The model on offer has changed. Close the assistant and open it again."
+                    tr!("The model on offer has changed. Close the assistant and open it again.")
                 }
-                _ => "The assistant service could not be reached. Try again in a moment.",
+                _ => tr!("The assistant service could not be reached. Try again in a moment."),
             })),
         }
     });

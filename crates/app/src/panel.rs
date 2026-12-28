@@ -107,7 +107,7 @@ pub fn add(m: &mut dyn Measure, main: Scene, p: &PanelView, w: f64, h: f64) -> (
     hits.push((menu, Action::Panel));
     let th = b.m.line_height(FontKind::Title);
     let tx = menu.right() + 12.0;
-    let title = elide(b.m, FontKind::Title, "Conversations", pw - tx - 8.0);
+    let title = elide(b.m, FontKind::Title, tr!("Conversations"), pw - tx - 8.0);
     b.text_item(false, tx, (BAR_H - th) / 2.0, &title, FontKind::Title, Colour::Ink, false);
     b.bar(Rect::new(0.0, BAR_H - 1.0, pw, 1.0), Colour::Sub);
 
@@ -122,22 +122,22 @@ pub fn add(m: &mut dyn Measure, main: Scene, p: &PanelView, w: f64, h: f64) -> (
     let mut y = foot + 10.0;
     if ask_all {
         let q = match p.rows.len() {
-            1 => "Delete the conversation for good?".to_string(),
-            n => format!("Delete all {n} conversations for good?"),
+            1 => tr!("Delete the conversation for good?").to_string(),
+            n => tr!("Delete all {n} conversations for good?", n = n),
         };
         let q = elide(b.m, FontKind::Small, &q, iw);
         b.text_item(false, x, y, &q, FontKind::Small, Colour::Ink, false);
         y += small + 6.0;
-        pair(&mut b, &mut hits, x, y, iw, ("Delete all", Action::DeleteAllYes), ("Keep", Action::PanelNo));
+        pair(&mut b, &mut hits, x, y, iw, (tr!("Delete all"), Action::DeleteAllYes), (tr!("Keep"), Action::PanelNo));
     } else {
         let r = Rect::new(x, y, iw, TAP);
-        let label = if p.keep { "Keep new ones: on" } else { "Keep new ones: off" };
+        let label = if p.keep { tr!("Keep new ones: on") } else { tr!("Keep new ones: off") };
         let (k, c) = if p.keep { (BoxKind::Primary, Colour::OnPrimary) } else { (BoxKind::Button, Colour::Ink) };
         button(&mut b, r, label, k, c);
         hits.push((r, Action::KeepHistory));
         if !p.rows.is_empty() {
             let r = Rect::new(x, y + TAP + GAP, iw, TAP);
-            button(&mut b, r, "Delete all", BoxKind::Button, Colour::Ink);
+            button(&mut b, r, tr!("Delete all"), BoxKind::Button, Colour::Ink);
             hits.push((r, Action::DeleteAll));
         }
     }
@@ -154,7 +154,7 @@ pub fn add(m: &mut dyn Measure, main: Scene, p: &PanelView, w: f64, h: f64) -> (
     let first = p.first.min(last_first(p.rows.len(), fit));
     let mut y = top;
     if p.rows.is_empty() {
-        let words = if p.keep { "Nothing here yet." } else { "Conversations are not kept." };
+        let words = if p.keep { tr!("Nothing here yet.") } else { tr!("Conversations are not kept.") };
         let words = elide(b.m, FontKind::Small, words, iw);
         b.text_item(false, x, y + 8.0, &words, FontKind::Small, Colour::Sub, false);
     }
@@ -174,12 +174,12 @@ pub fn add(m: &mut dyn Measure, main: Scene, p: &PanelView, w: f64, h: f64) -> (
             b.boxed(false, f, BoxKind::Field);
             field_line(&mut b, f, e);
             hits.push((f, Action::TitleField));
-            pair(&mut b, &mut hits, x, by, iw, ("Save", Action::RenameYes), ("Cancel", Action::PanelNo));
+            pair(&mut b, &mut hits, x, by, iw, (tr!("Save"), Action::RenameYes), (tr!("Cancel"), Action::PanelNo));
         } else {
             let ty = y + (ROW_H - 4.0 - lh - small - 2.0) / 2.0;
             let title = elide(b.m, FontKind::Body, &row.title, tw);
             b.text_item(false, x, ty, &title, FontKind::Body, Colour::Ink, false);
-            let sub = if mode == Some(&Mode::Delete) { "Delete it for good?" } else { row.when.as_str() };
+            let sub = if mode == Some(&Mode::Delete) { tr!("Delete it for good?") } else { row.when.as_str() };
             let colour = if mode == Some(&Mode::Delete) { Colour::Ink } else { Colour::Sub };
             b.text_item(false, x, ty + lh + 2.0, sub, FontKind::Small, colour, false);
             for k in 0..3 {
@@ -189,11 +189,17 @@ pub fn add(m: &mut dyn Measure, main: Scene, p: &PanelView, w: f64, h: f64) -> (
             hits.push((more, Action::RowMore(i)));
             hits.push((line, Action::Open(i)));
             match mode {
-                Some(Mode::Delete) => {
-                    pair(&mut b, &mut hits, x, by, iw, ("Delete", Action::DeleteYes), ("Keep", Action::PanelNo))
-                }
+                Some(Mode::Delete) => pair(
+                    &mut b,
+                    &mut hits,
+                    x,
+                    by,
+                    iw,
+                    (tr!("Delete"), Action::DeleteYes),
+                    (tr!("Keep"), Action::PanelNo),
+                ),
                 Some(Mode::Menu) => {
-                    pair(&mut b, &mut hits, x, by, iw, ("Rename", Action::Rename), ("Delete", Action::Delete))
+                    pair(&mut b, &mut hits, x, by, iw, (tr!("Rename"), Action::Rename), (tr!("Delete"), Action::Delete))
                 }
                 _ => {}
             }
@@ -203,7 +209,9 @@ pub fn add(m: &mut dyn Measure, main: Scene, p: &PanelView, w: f64, h: f64) -> (
     if paged {
         let y = foot - GAP - TAP;
         let bw = (iw - GAP) / 2.0;
-        for (k, (label, on)) in [("Newer", first > 0), ("Older", first + fit < p.rows.len())].iter().enumerate() {
+        for (k, (label, on)) in
+            [(tr!("Newer"), first > 0), (tr!("Older"), first + fit < p.rows.len())].iter().enumerate()
+        {
             let r = Rect::new(x + k as f64 * (bw + GAP), y, bw, TAP);
             button(&mut b, r, label, BoxKind::Button, if *on { Colour::Ink } else { Colour::Sub });
             hits.push((r, if k == 0 { Action::Newer } else { Action::Older }));

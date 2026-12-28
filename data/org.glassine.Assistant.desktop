@@ -3,12 +3,16 @@
 [Desktop Entry]
 Type=Application
 Name=Assistant
+Name[de]=Assistent
 GenericName=Assistant
+GenericName[de]=Assistent
 Comment=Ask the assistant that runs on this device
+Comment[de]=Den Assistenten fragen, der auf diesem Gerät läuft
 Exec=glassine-assistant-app
 Icon=dialog-question
 Terminal=false
 Categories=Utility;
 Keywords=assistant;ask;chat;question;model;
+Keywords[de]=Assistent;fragen;Chat;Frage;Modell;KI;
 StartupWMClass=glassine-assistant
 SingleMainWindow=true

@@ -60,9 +60,11 @@ pub enum ImageError {
 impl ImageError {
     pub fn plain(&self) -> &'static str {
         match self {
-            ImageError::NotImage => "That file is not a picture the assistant can read. Choose a PNG or JPEG image.",
-            ImageError::TooBig => "That image is too large. Choose a smaller one, or take a screenshot.",
-            ImageError::Unreadable => "The image could not be opened. Choose another one.",
+            ImageError::NotImage => {
+                tr!("That file is not a picture the assistant can read. Choose a PNG or JPEG image.")
+            }
+            ImageError::TooBig => tr!("That image is too large. Choose a smaller one, or take a screenshot."),
+            ImageError::Unreadable => tr!("The image could not be opened. Choose another one."),
         }
     }
 }
